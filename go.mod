@@ -26,7 +26,7 @@ require (
 	github.com/bep/goportabletext v0.1.0 // indirect
 	github.com/bep/gowebp v0.4.0 // indirect
 	github.com/bep/helpers v0.6.0 // indirect
-	github.com/bep/imagemeta v0.12.0 // indirect
+	github.com/bep/imagemeta v0.17.3 // indirect
 	github.com/bep/lazycache v0.8.0 // indirect
 	github.com/bep/logg v0.4.0 // indirect
 	github.com/bep/overlayfs v0.10.0 // indirect

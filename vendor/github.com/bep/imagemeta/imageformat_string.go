@@ -13,11 +13,18 @@ func _() {
 	_ = x[TIFF-2]
 	_ = x[PNG-3]
 	_ = x[WebP-4]
+	_ = x[HEIF-5]
+	_ = x[AVIF-6]
+	_ = x[DNG-7]
+	_ = x[CR2-8]
+	_ = x[NEF-9]
+	_ = x[ARW-10]
+	_ = x[PEF-11]
 }
 
-const _ImageFormat_name = "ImageFormatAutoJPEGTIFFPNGWebP"
+const _ImageFormat_name = "ImageFormatAutoJPEGTIFFPNGWebPHEIFAVIFDNGCR2NEFARWPEF"
 
-var _ImageFormat_index = [...]uint8{0, 15, 19, 23, 26, 30}
+var _ImageFormat_index = [...]uint8{0, 15, 19, 23, 26, 30, 34, 38, 41, 44, 47, 50, 53}
 
 func (i ImageFormat) String() string {
 	if i < 0 || i >= ImageFormat(len(_ImageFormat_index)-1) {

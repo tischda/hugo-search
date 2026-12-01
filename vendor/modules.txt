@@ -67,8 +67,8 @@ github.com/bep/gowebp/libwebp/webpoptions
 # github.com/bep/helpers v0.6.0
 ## explicit; go 1.18
 github.com/bep/helpers/contexthelpers
-# github.com/bep/imagemeta v0.12.0
-## explicit; go 1.23
+# github.com/bep/imagemeta v0.17.3
+## explicit; go 1.25
 github.com/bep/imagemeta
 # github.com/bep/lazycache v0.8.0
 ## explicit; go 1.23

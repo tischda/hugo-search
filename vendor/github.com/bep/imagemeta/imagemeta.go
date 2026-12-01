@@ -23,6 +23,10 @@ const (
 	IPTC
 	// XMP is the XMP tag source.
 	XMP
+
+	// CONFIG source, which currently the image dimensions encoded in the image.
+	// Note that this may not be the same as the dimensions stored in EXIF tags.
+	CONFIG
 )
 
 var (
@@ -44,13 +48,47 @@ const (
 	PNG
 	// WebP is the WebP image format.
 	WebP
+	// HEIF is the HEIF/HEIC image format (ISO Base Media File Format with HEVC codec).
+	HEIF
+	// AVIF is the AVIF image format (ISO Base Media File Format with AV1 codec).
+	AVIF
+	// DNG is the DNG (Digital Negative) RAW image format.
+	DNG
+	// CR2 is the Canon CR2 RAW image format.
+	CR2
+	// NEF is the Nikon NEF RAW image format.
+	NEF
+	// ARW is the Sony ARW RAW image format.
+	ARW
+	// PEF is the Pentax PEF RAW image format.
+	PEF
 )
 
-// Decode reads EXIF and IPTC metadata from r and returns a Meta struct.
-func Decode(opts Options) (err error) {
+// ImageConfig contains basic image configuration.
+type ImageConfig struct {
+	Width  int
+	Height int
+}
+
+// DecodeResult contains the result of a Decode operation.
+type DecodeResult struct {
+	// ImageConfig contains basic image configuration.
+	// Note that this will be zero if the CONFIG source was not requested.
+	ImageConfig ImageConfig
+}
+
+// Decode reads the metadata and passes it to the provided handlers in the options.
+// It returns a DecodeResult containing the image configuration if the CONFIG source was requested.
+func Decode(opts Options) (result DecodeResult, err error) {
 	var base *baseStreamingDecoder
 
 	errFinal := func(err2 error) error {
+		if err2 == nil {
+			if base != nil {
+				err2 = base.streamErr()
+			}
+		}
+
 		if err2 == nil {
 			return nil
 		}
@@ -60,16 +98,6 @@ func Decode(opts Options) (err error) {
 		}
 
 		if err2 == errStop {
-			return nil
-		}
-
-		if err2 == nil {
-			if base != nil {
-				err2 = base.streamErr()
-			}
-		}
-
-		if err2 == nil {
 			return nil
 		}
 
@@ -113,10 +141,10 @@ func Decode(opts Options) (err error) {
 	}()
 
 	if opts.R == nil {
-		return fmt.Errorf("no reader provided")
+		return result, fmt.Errorf("no reader provided")
 	}
 	if opts.ImageFormat == ImageFormatAuto {
-		return fmt.Errorf("no image format provided; format detection not implemented yet")
+		return result, fmt.Errorf("no image format provided; format detection not implemented yet")
 	}
 	if opts.ShouldHandleTag == nil {
 		opts.ShouldHandleTag = func(ti TagInfo) bool {
@@ -167,15 +195,19 @@ func Decode(opts Options) (err error) {
 	// Remove sources not supported by the format.
 	switch opts.ImageFormat {
 	case JPEG:
-		sourceSet = EXIF | XMP | IPTC
+		sourceSet = EXIF | XMP | IPTC | CONFIG
 	case TIFF:
-		sourceSet = EXIF | XMP | IPTC
+		sourceSet = EXIF | XMP | IPTC | CONFIG
 	case WebP:
-		sourceSet = EXIF | XMP
+		sourceSet = EXIF | XMP | CONFIG
 	case PNG:
-		sourceSet = EXIF | XMP | IPTC
+		sourceSet = EXIF | XMP | IPTC | CONFIG
+	case HEIF, AVIF:
+		sourceSet = EXIF | XMP | CONFIG
+	case DNG, CR2, NEF, ARW, PEF:
+		sourceSet = EXIF | XMP | IPTC | CONFIG
 	default:
-		return fmt.Errorf("unsupported image format")
+		return result, fmt.Errorf("unsupported image format")
 
 	}
 	// Remove sources that are not requested.
@@ -183,17 +215,21 @@ func Decode(opts Options) (err error) {
 	opts.Sources = sourceSet
 
 	if opts.Sources.IsZero() {
-		return nil
+		return result, nil
 	}
 
+	brs := getBufferedReadSeeker(opts.R)
+	defer putBufferedReadSeeker(brs)
+
 	br := &streamReader{
-		r:         opts.R,
+		r:         brs,
 		byteOrder: binary.BigEndian,
 	}
 
 	base = &baseStreamingDecoder{
 		streamReader: br,
 		opts:         opts,
+		result:       &result,
 	}
 
 	var dec decoder
@@ -208,6 +244,10 @@ func Decode(opts Options) (err error) {
 		dec = &decoderWebP{baseStreamingDecoder: base}
 	case PNG:
 		dec = &imageDecoderPNG{baseStreamingDecoder: base}
+	case HEIF, AVIF:
+		dec = &imageDecoderHEIF{baseStreamingDecoder: base}
+	case DNG, CR2, NEF, ARW, PEF:
+		dec = &imageDecoderRAW{baseStreamingDecoder: base}
 	}
 
 	decode := func() chan error {
@@ -376,12 +416,31 @@ func (t Tags) All() map[string]TagInfo {
 	return all
 }
 
-// GetDateTime tries DateTimeOriginal and then DateTime,
-// in the EXIF tags, and returns the parsed time.Time value if found.
+// GetDateTime tries to find a date/time value from available metadata sources.
+// It checks EXIF first (DateTimeOriginal, DateTime), then XMP (DateTimeOriginal, CreateDate, DateCreated),
+// and finally IPTC (DateCreated + TimeCreated).
 func (t Tags) GetDateTime() (time.Time, error) {
-	dateStr := t.dateTime()
+	dateStr, hasTimeZone := t.dateTime()
 	if dateStr == "" {
 		return time.Time{}, nil
+	}
+
+	// Layout without timezone suffix.
+	const layout = "2006:01:02 15:04:05"
+
+	if hasTimeZone {
+		// Try parsing with timezone offset.
+		// Common formats: "2017:05:29 17:19:21-04:00" or "2017-05-29T17:19:21-04:00"
+		for _, l := range []string{
+			"2006:01:02 15:04:05-07:00",
+			"2006-01-02T15:04:05-07:00",
+			"2006:01:02 15:04:05Z07:00",
+			"2006-01-02T15:04:05Z07:00",
+		} {
+			if tm, err := time.Parse(l, dateStr); err == nil {
+				return tm, nil
+			}
+		}
 	}
 
 	loc := time.Local
@@ -389,31 +448,46 @@ func (t Tags) GetDateTime() (time.Time, error) {
 		loc = v
 	}
 
-	const layout = "2006:01:02 15:04:05"
-
 	return time.ParseInLocation(layout, dateStr, loc)
 }
 
-// GetLatLong returns the latitude and longitude from the EXIF GPS tags.
+// GetLatLong returns the latitude and longitude from available metadata sources.
+// It checks EXIF first, then falls back to XMP.
 func (t Tags) GetLatLong() (lat float64, long float64, err error) {
+	// Try EXIF first.
+	lat, long, found := t.getLatLongFromEXIF()
+	if found {
+		return lat, long, nil
+	}
+
+	// Try XMP as fallback.
+	lat, long, found = t.getLatLongFromXMP()
+	if found {
+		return lat, long, nil
+	}
+
+	return 0, 0, nil
+}
+
+func (t Tags) getLatLongFromEXIF() (lat float64, long float64, found bool) {
 	var ns, ew string
 
 	exif := t.EXIF()
 
-	longTag, found := exif["GPSLongitude"]
-	if !found {
+	longTag, ok := exif["GPSLongitude"]
+	if !ok {
 		return
 	}
-	ewTag, found := exif["GPSLongitudeRef"]
-	if found {
+	ewTag, ok := exif["GPSLongitudeRef"]
+	if ok {
 		ew = ewTag.Value.(string)
 	}
-	latTag, found := exif["GPSLatitude"]
-	if !found {
+	latTag, ok := exif["GPSLatitude"]
+	if !ok {
 		return
 	}
-	nsTag, found := exif["GPSLatitudeRef"]
-	if found {
+	nsTag, ok := exif["GPSLatitudeRef"]
+	if ok {
 		ns = nsTag.Value.(string)
 	}
 
@@ -435,7 +509,33 @@ func (t Tags) GetLatLong() (lat float64, long float64, err error) {
 		long = 0
 	}
 
-	return
+	return lat, long, true
+}
+
+func (t Tags) getLatLongFromXMP() (lat float64, long float64, found bool) {
+	xmp := t.XMP()
+
+	latTag, ok := xmp["GPSLatitude"]
+	if !ok {
+		return
+	}
+	longTag, ok := xmp["GPSLongitude"]
+	if !ok {
+		return
+	}
+
+	// XMP GPS values may be float64 or string.
+	lat = toFloat64(latTag.Value)
+	long = toFloat64(longTag.Value)
+
+	if math.IsNaN(lat) {
+		lat = 0
+	}
+	if math.IsNaN(long) {
+		long = 0
+	}
+
+	return lat, long, true
 }
 
 func (t *Tags) getSourceMap(source Source) map[string]TagInfo {
@@ -451,15 +551,41 @@ func (t *Tags) getSourceMap(source Source) map[string]TagInfo {
 	}
 }
 
-func (t Tags) dateTime() string {
+func (t Tags) dateTime() (string, bool) {
+	// Try EXIF first.
 	exif := t.EXIF()
 	if ti, ok := exif["DateTimeOriginal"]; ok {
-		return ti.Value.(string)
+		return ti.Value.(string), false
 	}
 	if ti, ok := exif["DateTime"]; ok {
-		return ti.Value.(string)
+		return ti.Value.(string), false
 	}
-	return ""
+
+	// Try XMP.
+	xmp := t.XMP()
+	for _, tag := range []string{"DateTimeOriginal", "CreateDate", "DateCreated"} {
+		if ti, ok := xmp[tag]; ok {
+			s := ti.Value.(string)
+			// XMP dates may include timezone offset.
+			hasTimeZone := len(s) > 19
+			return s, hasTimeZone
+		}
+	}
+
+	// Try IPTC (DateCreated + TimeCreated).
+	iptc := t.IPTC()
+	if dateTag, ok := iptc["DateCreated"]; ok {
+		dateStr := dateTag.Value.(string)
+		if timeTag, ok := iptc["TimeCreated"]; ok {
+			timeStr := timeTag.Value.(string)
+			// IPTC TimeCreated format: "HH:MM:SS" or "HH:MM:SS+HH:MM"
+			hasTimeZone := len(timeStr) > 8
+			return dateStr + " " + timeStr, hasTimeZone
+		}
+		return dateStr + " 00:00:00", false
+	}
+
+	return "", false
 }
 
 // Borrowed from github.com/rwcarlsen/goexif
@@ -480,8 +606,9 @@ func (t Tags) location() *time.Location {
 
 type baseStreamingDecoder struct {
 	*streamReader
-	opts Options
-	err  error
+	opts   Options
+	err    error
+	result *DecodeResult
 }
 
 func (d *baseStreamingDecoder) streamErr() error {
