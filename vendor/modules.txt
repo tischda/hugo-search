@@ -1,11 +1,11 @@
 # github.com/BurntSushi/locker v0.0.0-20171006230638-a6e239ea1c69
 ## explicit
 github.com/BurntSushi/locker
-# github.com/JohannesKaufmann/dom v0.2.0
-## explicit; go 1.22.1
+# github.com/JohannesKaufmann/dom v0.3.1
+## explicit; go 1.25.0
 github.com/JohannesKaufmann/dom
-# github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.0
-## explicit; go 1.24.0
+# github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
+## explicit; go 1.25.0
 github.com/JohannesKaufmann/html-to-markdown/v2/collapse
 github.com/JohannesKaufmann/html-to-markdown/v2/converter
 github.com/JohannesKaufmann/html-to-markdown/v2/internal/domutils
@@ -15,20 +15,17 @@ github.com/JohannesKaufmann/html-to-markdown/v2/marker
 github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base
 github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark
 github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table
-# github.com/RoaringBitmap/roaring/v2 v2.14.4
+# github.com/RoaringBitmap/roaring/v2 v2.32.1
 ## explicit; go 1.24.0
 github.com/RoaringBitmap/roaring/v2
 github.com/RoaringBitmap/roaring/v2/internal
 github.com/RoaringBitmap/roaring/v2/roaring64
-# github.com/alecthomas/chroma/v2 v2.20.0
-## explicit; go 1.22
+# github.com/alecthomas/chroma/v2 v2.27.0
+## explicit; go 1.25
 github.com/alecthomas/chroma/v2
 github.com/alecthomas/chroma/v2/formatters/html
 github.com/alecthomas/chroma/v2/lexers
 github.com/alecthomas/chroma/v2/styles
-# github.com/armon/go-radix v1.0.1-0.20221118154546-54df44f2176c
-## explicit
-github.com/armon/go-radix
 # github.com/aymerick/douceur v0.2.0
 ## explicit
 github.com/aymerick/douceur/css
@@ -50,44 +47,41 @@ github.com/bep/goat
 github.com/bep/godartsass/v2
 github.com/bep/godartsass/v2/internal/embeddedsass
 github.com/bep/godartsass/v2/internal/godartsasstesting
-# github.com/bep/golibsass v1.2.0
-## explicit; go 1.13
-github.com/bep/golibsass/internal/libsass
-github.com/bep/golibsass/libsass
-github.com/bep/golibsass/libsass/libsasserrors
-# github.com/bep/goportabletext v0.1.0
-## explicit; go 1.23
+# github.com/bep/golocales v0.4.0
+## explicit; go 1.26
+github.com/bep/golocales
+# github.com/bep/goportabletext v0.2.0
+## explicit; go 1.25
 github.com/bep/goportabletext
 github.com/bep/goportabletext/internal/portabletext
-# github.com/bep/gowebp v0.4.0
-## explicit; go 1.20
-github.com/bep/gowebp/internal/libwebp
-github.com/bep/gowebp/libwebp
-github.com/bep/gowebp/libwebp/webpoptions
-# github.com/bep/helpers v0.6.0
-## explicit; go 1.18
+# github.com/bep/helpers v0.12.0
+## explicit; go 1.25
 github.com/bep/helpers/contexthelpers
-# github.com/bep/imagemeta v0.12.0
-## explicit; go 1.23
+github.com/bep/helpers/maphelpers
+# github.com/bep/imagemeta v1.2.1
+## explicit; go 1.26.0
 github.com/bep/imagemeta
-# github.com/bep/lazycache v0.8.0
-## explicit; go 1.23
+# github.com/bep/lazycache v0.9.0
+## explicit; go 1.26
 github.com/bep/lazycache
 # github.com/bep/logg v0.4.0
 ## explicit; go 1.18
 github.com/bep/logg
 github.com/bep/logg/handlers/multi
-# github.com/bep/overlayfs v0.10.0
-## explicit; go 1.23
+# github.com/bep/overlayfs v0.11.0
+## explicit; go 1.25
 github.com/bep/overlayfs
-# github.com/bep/tmc v0.5.1
-## explicit; go 1.12
+# github.com/bep/textandbinarywriter v0.1.0
+## explicit; go 1.25
+github.com/bep/textandbinarywriter
+# github.com/bep/tmc v0.7.0
+## explicit; go 1.26
 github.com/bep/tmc
-# github.com/bits-and-blooms/bitset v1.24.4
+# github.com/bits-and-blooms/bitset v1.30.0
 ## explicit; go 1.16
 github.com/bits-and-blooms/bitset
-# github.com/blevesearch/bleve/v2 v2.5.6
-## explicit; go 1.23
+# github.com/blevesearch/bleve/v2 v2.6.4
+## explicit; go 1.25.0
 github.com/blevesearch/bleve/v2
 github.com/blevesearch/bleve/v2/analysis
 github.com/blevesearch/bleve/v2/analysis/analyzer/keyword
@@ -107,6 +101,7 @@ github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode
 github.com/blevesearch/bleve/v2/document
 github.com/blevesearch/bleve/v2/fusion
 github.com/blevesearch/bleve/v2/geo
+github.com/blevesearch/bleve/v2/geov2
 github.com/blevesearch/bleve/v2/index/scorch
 github.com/blevesearch/bleve/v2/index/scorch/mergeplan
 github.com/blevesearch/bleve/v2/index/upsidedown
@@ -128,19 +123,19 @@ github.com/blevesearch/bleve/v2/search/scorer
 github.com/blevesearch/bleve/v2/search/searcher
 github.com/blevesearch/bleve/v2/size
 github.com/blevesearch/bleve/v2/util
-# github.com/blevesearch/bleve_index_api v1.2.11
-## explicit; go 1.21
+# github.com/blevesearch/bleve_index_api v1.4.1
+## explicit; go 1.24
 github.com/blevesearch/bleve_index_api
-# github.com/blevesearch/geo v0.2.4
-## explicit; go 1.21.0
+# github.com/blevesearch/geo v0.2.8
+## explicit; go 1.24
 github.com/blevesearch/geo/geojson
 github.com/blevesearch/geo/r1
 github.com/blevesearch/geo/r2
 github.com/blevesearch/geo/r3
 github.com/blevesearch/geo/s1
 github.com/blevesearch/geo/s2
-# github.com/blevesearch/go-faiss v1.0.26
-## explicit; go 1.21
+# github.com/blevesearch/go-faiss v1.1.5
+## explicit; go 1.25.0
 github.com/blevesearch/go-faiss
 # github.com/blevesearch/go-porterstemmer v1.0.3
 ## explicit; go 1.13
@@ -148,11 +143,11 @@ github.com/blevesearch/go-porterstemmer
 # github.com/blevesearch/gtreap v0.1.1
 ## explicit; go 1.13
 github.com/blevesearch/gtreap
-# github.com/blevesearch/mmap-go v1.0.4
-## explicit; go 1.13
+# github.com/blevesearch/mmap-go v1.2.0
+## explicit; go 1.24.0
 github.com/blevesearch/mmap-go
-# github.com/blevesearch/scorch_segment_api/v2 v2.3.13
-## explicit; go 1.21
+# github.com/blevesearch/scorch_segment_api/v2 v2.4.11
+## explicit; go 1.24.0
 github.com/blevesearch/scorch_segment_api/v2
 # github.com/blevesearch/segment v0.9.1
 ## explicit; go 1.18
@@ -164,54 +159,51 @@ github.com/blevesearch/snowballstem/english
 # github.com/blevesearch/upsidedown_store_api v1.0.2
 ## explicit; go 1.18
 github.com/blevesearch/upsidedown_store_api
-# github.com/blevesearch/vellum v1.1.0
-## explicit; go 1.21
+# github.com/blevesearch/vellum v1.2.1
+## explicit; go 1.24.0
 github.com/blevesearch/vellum
 github.com/blevesearch/vellum/levenshtein
 github.com/blevesearch/vellum/regexp
 github.com/blevesearch/vellum/utf8
-# github.com/blevesearch/zapx/v11 v11.4.2
+# github.com/blevesearch/zapx/v11 v11.4.3
 ## explicit; go 1.21
 github.com/blevesearch/zapx/v11
-# github.com/blevesearch/zapx/v12 v12.4.2
+# github.com/blevesearch/zapx/v12 v12.4.3
 ## explicit; go 1.21
 github.com/blevesearch/zapx/v12
-# github.com/blevesearch/zapx/v13 v13.4.2
+# github.com/blevesearch/zapx/v13 v13.4.3
 ## explicit; go 1.21
 github.com/blevesearch/zapx/v13
-# github.com/blevesearch/zapx/v14 v14.4.2
+# github.com/blevesearch/zapx/v14 v14.4.3
 ## explicit; go 1.21
 github.com/blevesearch/zapx/v14
-# github.com/blevesearch/zapx/v15 v15.4.2
+# github.com/blevesearch/zapx/v15 v15.4.3
 ## explicit; go 1.21
 github.com/blevesearch/zapx/v15
-# github.com/blevesearch/zapx/v16 v16.2.8
-## explicit; go 1.23
+# github.com/blevesearch/zapx/v16 v16.3.4
+## explicit; go 1.24
 github.com/blevesearch/zapx/v16
+# github.com/blevesearch/zapx/v17 v17.2.5
+## explicit; go 1.25.0
+github.com/blevesearch/zapx/v17
 # github.com/cespare/xxhash/v2 v2.3.0
 ## explicit; go 1.11
 github.com/cespare/xxhash/v2
 # github.com/clbanning/mxj/v2 v2.7.0
 ## explicit; go 1.15
 github.com/clbanning/mxj/v2
-# github.com/clipperhouse/displaywidth v0.6.2
+# github.com/clipperhouse/displaywidth v0.11.0
 ## explicit; go 1.18
 github.com/clipperhouse/displaywidth
-# github.com/clipperhouse/stringish v0.1.1
-## explicit; go 1.18
-github.com/clipperhouse/stringish
-# github.com/clipperhouse/uax29/v2 v2.3.0
+# github.com/clipperhouse/uax29/v2 v2.7.0
 ## explicit; go 1.18
 github.com/clipperhouse/uax29/v2/graphemes
-github.com/clipperhouse/uax29/v2/internal/iterators
-# github.com/disintegration/gift v1.2.1
-## explicit
-github.com/disintegration/gift
-# github.com/dlclark/regexp2 v1.11.5
-## explicit; go 1.13
-github.com/dlclark/regexp2
-github.com/dlclark/regexp2/syntax
-# github.com/evanw/esbuild v0.27.1
+# github.com/dlclark/regexp2/v2 v2.14.0
+## explicit; go 1.25
+github.com/dlclark/regexp2/v2
+github.com/dlclark/regexp2/v2/helpers
+github.com/dlclark/regexp2/v2/syntax
+# github.com/evanw/esbuild v0.28.2
 ## explicit; go 1.13
 github.com/evanw/esbuild/internal/api_helpers
 github.com/evanw/esbuild/internal/ast
@@ -238,39 +230,54 @@ github.com/evanw/esbuild/internal/runtime
 github.com/evanw/esbuild/internal/sourcemap
 github.com/evanw/esbuild/internal/xxhash
 github.com/evanw/esbuild/pkg/api
-# github.com/fatih/color v1.18.0
-## explicit; go 1.17
+# github.com/fatih/color v1.19.0
+## explicit; go 1.25.0
 github.com/fatih/color
 # github.com/frankban/quicktest v1.14.6
 ## explicit; go 1.13
 github.com/frankban/quicktest
-# github.com/fsnotify/fsnotify v1.9.0
-## explicit; go 1.17
+# github.com/fsnotify/fsnotify v1.10.1
+## explicit; go 1.23
 github.com/fsnotify/fsnotify
 github.com/fsnotify/fsnotify/internal
-# github.com/getkin/kin-openapi v0.149.0
+# github.com/getkin/kin-openapi v0.153.0
 ## explicit; go 1.25
+github.com/getkin/kin-openapi/internal/nodeindex
 github.com/getkin/kin-openapi/openapi3
-# github.com/go-openapi/jsonpointer v0.22.5
-## explicit; go 1.24.0
+# github.com/go-openapi/jsonpointer v1.0.3
+## explicit; go 1.26.0
 github.com/go-openapi/jsonpointer
-# github.com/go-openapi/swag/jsonname v0.25.5
-## explicit; go 1.24.0
-github.com/go-openapi/swag/jsonname
+github.com/go-openapi/jsonpointer/jsonname
 # github.com/gobuffalo/flect v1.0.3
 ## explicit; go 1.16
 github.com/gobuffalo/flect
-# github.com/gobwas/glob v0.2.3
-## explicit
+# github.com/gobwas/glob v1.1.0
+## explicit; go 1.24.0
 github.com/gobwas/glob
-github.com/gobwas/glob/compiler
-github.com/gobwas/glob/match
+github.com/gobwas/glob/internal/debug
 github.com/gobwas/glob/syntax
-github.com/gobwas/glob/syntax/ast
-github.com/gobwas/glob/syntax/lexer
-github.com/gobwas/glob/util/runes
-github.com/gobwas/glob/util/strings
-# github.com/goccy/go-yaml v1.19.0
+# github.com/goccy/go-json v0.12.0
+## explicit; go 1.23
+github.com/goccy/go-json
+github.com/goccy/go-json/internal/decoder
+github.com/goccy/go-json/internal/encoder
+github.com/goccy/go-json/internal/encoder/run
+github.com/goccy/go-json/internal/encoder/vm
+github.com/goccy/go-json/internal/encoder/vm_color
+github.com/goccy/go-json/internal/encoder/vm_color_indent
+github.com/goccy/go-json/internal/encoder/vm_indent
+github.com/goccy/go-json/internal/errors
+github.com/goccy/go-json/internal/floatfmt
+github.com/goccy/go-json/internal/intfmt
+github.com/goccy/go-json/internal/jsonfields
+github.com/goccy/go-json/internal/jsonnum
+github.com/goccy/go-json/internal/jsonstring
+github.com/goccy/go-json/internal/jsonsyntax
+github.com/goccy/go-json/internal/options
+github.com/goccy/go-json/internal/runtime
+github.com/goccy/go-json/internal/textcoder
+github.com/goccy/go-json/jsontext
+# github.com/goccy/go-yaml v1.19.2
 ## explicit; go 1.21.0
 github.com/goccy/go-yaml
 github.com/goccy/go-yaml/ast
@@ -281,20 +288,26 @@ github.com/goccy/go-yaml/parser
 github.com/goccy/go-yaml/printer
 github.com/goccy/go-yaml/scanner
 github.com/goccy/go-yaml/token
+# github.com/gohugoio/gift v0.2.0
+## explicit; go 1.24
+github.com/gohugoio/gift
 # github.com/gohugoio/go-i18n/v2 v2.1.3-0.20251018145728-cfcc22d823c6
 ## explicit; go 1.24.0
 github.com/gohugoio/go-i18n/v2/i18n
 github.com/gohugoio/go-i18n/v2/i18n/template
 github.com/gohugoio/go-i18n/v2/internal
 github.com/gohugoio/go-i18n/v2/internal/plural
-# github.com/gohugoio/hashstructure v0.6.0
-## explicit; go 1.20
-github.com/gohugoio/hashstructure
-# github.com/gohugoio/httpcache v0.8.0
-## explicit; go 1.20
-github.com/gohugoio/httpcache
-# github.com/gohugoio/hugo v0.152.2
+# github.com/gohugoio/go-radix v1.2.0
 ## explicit; go 1.24.0
+github.com/gohugoio/go-radix
+# github.com/gohugoio/hashstructure v1.1.0
+## explicit; go 1.26
+github.com/gohugoio/hashstructure
+# github.com/gohugoio/httpcache v0.9.0
+## explicit; go 1.26
+github.com/gohugoio/httpcache
+# github.com/gohugoio/hugo v0.171.0
+## explicit; go 1.27.0
 github.com/gohugoio/hugo/bufferpool
 github.com/gohugoio/hugo/cache/dynacache
 github.com/gohugoio/hugo/cache/filecache
@@ -304,13 +317,18 @@ github.com/gohugoio/hugo/common/constants
 github.com/gohugoio/hugo/common/hashing
 github.com/gohugoio/hugo/common/herrors
 github.com/gohugoio/hugo/common/hexec
+github.com/gohugoio/hugo/common/hhtml
+github.com/gohugoio/hugo/common/himage
+github.com/gohugoio/hugo/common/hiter
+github.com/gohugoio/hugo/common/hmaps
 github.com/gohugoio/hugo/common/hreflect
+github.com/gohugoio/hugo/common/hstore
 github.com/gohugoio/hugo/common/hstrings
+github.com/gohugoio/hugo/common/hsync
 github.com/gohugoio/hugo/common/htime
 github.com/gohugoio/hugo/common/hugio
 github.com/gohugoio/hugo/common/hugo
 github.com/gohugoio/hugo/common/loggers
-github.com/gohugoio/hugo/common/maps
 github.com/gohugoio/hugo/common/math
 github.com/gohugoio/hugo/common/para
 github.com/gohugoio/hugo/common/paths
@@ -323,6 +341,7 @@ github.com/gohugoio/hugo/common/types
 github.com/gohugoio/hugo/common/types/css
 github.com/gohugoio/hugo/common/types/hstring
 github.com/gohugoio/hugo/common/urls
+github.com/gohugoio/hugo/common/version
 github.com/gohugoio/hugo/compare
 github.com/gohugoio/hugo/config
 github.com/gohugoio/hugo/config/allconfig
@@ -337,20 +356,22 @@ github.com/gohugoio/hugo/helpers
 github.com/gohugoio/hugo/htesting
 github.com/gohugoio/hugo/hugofs
 github.com/gohugoio/hugo/hugofs/files
-github.com/gohugoio/hugo/hugofs/glob
+github.com/gohugoio/hugo/hugofs/hglob
 github.com/gohugoio/hugo/hugolib
 github.com/gohugoio/hugo/hugolib/doctree
 github.com/gohugoio/hugo/hugolib/filesystems
 github.com/gohugoio/hugo/hugolib/pagesfromdata
 github.com/gohugoio/hugo/hugolib/paths
+github.com/gohugoio/hugo/hugolib/roles
 github.com/gohugoio/hugo/hugolib/segments
+github.com/gohugoio/hugo/hugolib/sitesmatrix
+github.com/gohugoio/hugo/hugolib/versions
 github.com/gohugoio/hugo/identity
 github.com/gohugoio/hugo/internal/js
 github.com/gohugoio/hugo/internal/js/esbuild
 github.com/gohugoio/hugo/internal/warpc
 github.com/gohugoio/hugo/langs
 github.com/gohugoio/hugo/langs/i18n
-github.com/gohugoio/hugo/lazy
 github.com/gohugoio/hugo/markup
 github.com/gohugoio/hugo/markup/asciidocext
 github.com/gohugoio/hugo/markup/asciidocext/asciidocext_config
@@ -376,11 +397,13 @@ github.com/gohugoio/hugo/markup/markup_config
 github.com/gohugoio/hugo/markup/org
 github.com/gohugoio/hugo/markup/pandoc
 github.com/gohugoio/hugo/markup/rst
+github.com/gohugoio/hugo/markup/rst/rst_config
 github.com/gohugoio/hugo/markup/tableofcontents
 github.com/gohugoio/hugo/media
 github.com/gohugoio/hugo/metrics
 github.com/gohugoio/hugo/minifiers
 github.com/gohugoio/hugo/modules
+github.com/gohugoio/hugo/modules/npm
 github.com/gohugoio/hugo/navigation
 github.com/gohugoio/hugo/output
 github.com/gohugoio/hugo/parser
@@ -390,8 +413,7 @@ github.com/gohugoio/hugo/publisher
 github.com/gohugoio/hugo/related
 github.com/gohugoio/hugo/resources
 github.com/gohugoio/hugo/resources/images
-github.com/gohugoio/hugo/resources/images/exif
-github.com/gohugoio/hugo/resources/images/webp
+github.com/gohugoio/hugo/resources/images/meta
 github.com/gohugoio/hugo/resources/internal
 github.com/gohugoio/hugo/resources/jsconfig
 github.com/gohugoio/hugo/resources/kinds
@@ -410,7 +432,6 @@ github.com/gohugoio/hugo/resources/resource_transformers/minifier
 github.com/gohugoio/hugo/resources/resource_transformers/templates
 github.com/gohugoio/hugo/resources/resource_transformers/tocss/dartsass
 github.com/gohugoio/hugo/resources/resource_transformers/tocss/sass
-github.com/gohugoio/hugo/resources/resource_transformers/tocss/scss
 github.com/gohugoio/hugo/source
 github.com/gohugoio/hugo/tpl
 github.com/gohugoio/hugo/tpl/cast
@@ -418,7 +439,6 @@ github.com/gohugoio/hugo/tpl/collections
 github.com/gohugoio/hugo/tpl/compare
 github.com/gohugoio/hugo/tpl/crypto
 github.com/gohugoio/hugo/tpl/css
-github.com/gohugoio/hugo/tpl/data
 github.com/gohugoio/hugo/tpl/debug
 github.com/gohugoio/hugo/tpl/diagrams
 github.com/gohugoio/hugo/tpl/encoding
@@ -447,6 +467,7 @@ github.com/gohugoio/hugo/tpl/safe
 github.com/gohugoio/hugo/tpl/site
 github.com/gohugoio/hugo/tpl/strings
 github.com/gohugoio/hugo/tpl/templates
+github.com/gohugoio/hugo/tpl/testinginternal
 github.com/gohugoio/hugo/tpl/time
 github.com/gohugoio/hugo/tpl/tplimpl
 github.com/gohugoio/hugo/tpl/tplimplinit
@@ -456,19 +477,17 @@ github.com/gohugoio/hugo/transform
 github.com/gohugoio/hugo/transform/livereloadinject
 github.com/gohugoio/hugo/transform/metainject
 github.com/gohugoio/hugo/transform/urlreplacers
-# github.com/gohugoio/hugo-goldmark-extensions/extras v0.5.0
+# github.com/gohugoio/hugo-goldmark-extensions/extras v0.7.0
 ## explicit; go 1.22
 github.com/gohugoio/hugo-goldmark-extensions/extras
-# github.com/gohugoio/hugo-goldmark-extensions/passthrough v0.3.1
-## explicit; go 1.20
+# github.com/gohugoio/hugo-goldmark-extensions/passthrough v0.6.0
+## explicit; go 1.26
 github.com/gohugoio/hugo-goldmark-extensions/passthrough
-# github.com/gohugoio/locales v0.14.0
-## explicit; go 1.16
-github.com/gohugoio/locales
-github.com/gohugoio/locales/currency
-# github.com/gohugoio/localescompressed v1.0.1
-## explicit; go 1.16
-github.com/gohugoio/localescompressed
+# github.com/gohugoio/qr v0.1.0
+## explicit; go 1.26
+github.com/gohugoio/qr
+github.com/gohugoio/qr/coding
+github.com/gohugoio/qr/gf256
 # github.com/golang/snappy v1.0.0
 ## explicit
 github.com/golang/snappy
@@ -483,7 +502,7 @@ github.com/google/go-cmp/cmp/internal/value
 # github.com/gorilla/css v1.0.1
 ## explicit; go 1.20
 github.com/gorilla/css/scanner
-# github.com/hairyhenderson/go-codeowners v0.7.0
+# github.com/hairyhenderson/go-codeowners v0.7.2
 ## explicit; go 1.22.0
 github.com/hairyhenderson/go-codeowners
 # github.com/hashicorp/golang-lru/v2 v2.0.7
@@ -503,8 +522,8 @@ github.com/kr/pretty
 # github.com/kr/text v0.2.0
 ## explicit
 github.com/kr/text
-# github.com/kyokomi/emoji/v2 v2.2.13
-## explicit; go 1.14
+# github.com/kyokomi/emoji/v2 v2.2.14
+## explicit; go 1.21
 github.com/kyokomi/emoji/v2
 # github.com/makeworld-the-better-one/dither/v2 v2.4.0
 ## explicit; go 1.15
@@ -512,14 +531,14 @@ github.com/makeworld-the-better-one/dither/v2
 # github.com/marekm4/color-extractor v1.2.1
 ## explicit; go 1.13
 github.com/marekm4/color-extractor
-# github.com/mattn/go-colorable v0.1.14
+# github.com/mattn/go-colorable v0.1.16
 ## explicit; go 1.18
 github.com/mattn/go-colorable
-# github.com/mattn/go-isatty v0.0.20
-## explicit; go 1.15
-github.com/mattn/go-isatty
-# github.com/mattn/go-runewidth v0.0.19
+# github.com/mattn/go-isatty v0.0.24
 ## explicit; go 1.20
+github.com/mattn/go-isatty
+# github.com/mattn/go-runewidth v0.0.31
+## explicit; go 1.23
 github.com/mattn/go-runewidth
 # github.com/microcosm-cc/bluemonday v1.0.27
 ## explicit; go 1.19
@@ -544,24 +563,18 @@ github.com/muesli/smartcrop/options
 # github.com/niklasfasching/go-org v1.9.1
 ## explicit; go 1.23.0
 github.com/niklasfasching/go-org/org
-# github.com/oasdiff/yaml v0.1.1
-## explicit; go 1.25
-github.com/oasdiff/yaml
-# github.com/oasdiff/yaml3 v0.0.14
-## explicit; go 1.25
-github.com/oasdiff/yaml3
 # github.com/olekukonko/cat v0.0.0-20250911104152-50322a0618f6
 ## explicit; go 1.21
 github.com/olekukonko/cat
-# github.com/olekukonko/errors v1.1.0
+# github.com/olekukonko/errors v1.3.0
 ## explicit; go 1.21
 github.com/olekukonko/errors
-# github.com/olekukonko/ll v0.1.3
+# github.com/olekukonko/ll v0.1.9
 ## explicit; go 1.21
 github.com/olekukonko/ll
 github.com/olekukonko/ll/lh
 github.com/olekukonko/ll/lx
-# github.com/olekukonko/tablewriter v1.1.2
+# github.com/olekukonko/tablewriter v1.1.5
 ## explicit; go 1.21
 github.com/olekukonko/tablewriter
 github.com/olekukonko/tablewriter/pkg/twcache
@@ -572,18 +585,17 @@ github.com/olekukonko/tablewriter/tw
 # github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58
 ## explicit; go 1.16
 github.com/pbnjay/memory
-# github.com/pelletier/go-toml/v2 v2.2.4
+# github.com/pelletier/go-toml/v2 v2.4.3
 ## explicit; go 1.21.0
 github.com/pelletier/go-toml/v2
-github.com/pelletier/go-toml/v2/internal/characters
-github.com/pelletier/go-toml/v2/internal/danger
+github.com/pelletier/go-toml/v2/internal/parserbridge
 github.com/pelletier/go-toml/v2/internal/tracker
 github.com/pelletier/go-toml/v2/unstable
 # github.com/pkg/errors v0.9.1
 ## explicit
 github.com/pkg/errors
-# github.com/rogpeppe/go-internal v1.14.1
-## explicit; go 1.23
+# github.com/rogpeppe/go-internal v1.16.0
+## explicit; go 1.25
 github.com/rogpeppe/go-internal/diff
 github.com/rogpeppe/go-internal/fmtsort
 github.com/rogpeppe/go-internal/internal/syscall/windows
@@ -607,8 +619,8 @@ github.com/spf13/afero/mem
 ## explicit; go 1.21.0
 github.com/spf13/cast
 github.com/spf13/cast/internal
-# github.com/tdewolff/minify/v2 v2.24.8
-## explicit; go 1.24.0
+# github.com/tdewolff/minify/v2 v2.25.0
+## explicit; go 1.26.0
 github.com/tdewolff/minify/v2
 github.com/tdewolff/minify/v2/css
 github.com/tdewolff/minify/v2/html
@@ -616,8 +628,8 @@ github.com/tdewolff/minify/v2/js
 github.com/tdewolff/minify/v2/json
 github.com/tdewolff/minify/v2/svg
 github.com/tdewolff/minify/v2/xml
-# github.com/tdewolff/parse/v2 v2.8.5
-## explicit; go 1.11
+# github.com/tdewolff/parse/v2 v2.25.0
+## explicit; go 1.19
 github.com/tdewolff/parse/v2
 github.com/tdewolff/parse/v2/buffer
 github.com/tdewolff/parse/v2/css
@@ -626,8 +638,8 @@ github.com/tdewolff/parse/v2/js
 github.com/tdewolff/parse/v2/json
 github.com/tdewolff/parse/v2/strconv
 github.com/tdewolff/parse/v2/xml
-# github.com/tetratelabs/wazero v1.10.1
-## explicit; go 1.23.0
+# github.com/tetratelabs/wazero v1.12.0
+## explicit; go 1.25.0
 github.com/tetratelabs/wazero
 github.com/tetratelabs/wazero/api
 github.com/tetratelabs/wazero/experimental
@@ -645,7 +657,6 @@ github.com/tetratelabs/wazero/internal/engine/wazevo/ssa
 github.com/tetratelabs/wazero/internal/engine/wazevo/wazevoapi
 github.com/tetratelabs/wazero/internal/expctxkeys
 github.com/tetratelabs/wazero/internal/filecache
-github.com/tetratelabs/wazero/internal/fsapi
 github.com/tetratelabs/wazero/internal/ieee754
 github.com/tetratelabs/wazero/internal/internalapi
 github.com/tetratelabs/wazero/internal/leb128
@@ -663,7 +674,7 @@ github.com/tetratelabs/wazero/internal/wasm/binary
 github.com/tetratelabs/wazero/internal/wasmdebug
 github.com/tetratelabs/wazero/internal/wasmruntime
 github.com/tetratelabs/wazero/sys
-# github.com/yuin/goldmark v1.7.13
+# github.com/yuin/goldmark v1.8.7
 ## explicit; go 1.22
 github.com/yuin/goldmark
 github.com/yuin/goldmark/ast
@@ -679,14 +690,25 @@ github.com/yuin/goldmark/util
 github.com/yuin/goldmark-emoji
 github.com/yuin/goldmark-emoji/ast
 github.com/yuin/goldmark-emoji/definition
-# go.etcd.io/bbolt v1.4.3
-## explicit; go 1.23
+# go.etcd.io/bbolt v1.5.0
+## explicit; go 1.25.0
 go.etcd.io/bbolt
 go.etcd.io/bbolt/errors
 go.etcd.io/bbolt/internal/common
 go.etcd.io/bbolt/internal/freelist
-# golang.org/x/image v0.41.0
-## explicit; go 1.25.0
+# go.yaml.in/yaml/v4 v4.0.0
+## explicit; go 1.18
+go.yaml.in/yaml/v4
+go.yaml.in/yaml/v4/internal/libyaml
+go.yaml.in/yaml/v4/internal/plugin
+go.yaml.in/yaml/v4/internal/plugin/mergekey
+go.yaml.in/yaml/v4/plugin/aliasdata
+go.yaml.in/yaml/v4/plugin/errorformat/v3
+go.yaml.in/yaml/v4/plugin/errorformat/v4
+go.yaml.in/yaml/v4/plugin/loaderlimits
+go.yaml.in/yaml/v4/plugin/mergekey
+# golang.org/x/image v0.48.0
+## explicit; go 1.26.0
 golang.org/x/image/bmp
 golang.org/x/image/ccitt
 golang.org/x/image/draw
@@ -694,33 +716,33 @@ golang.org/x/image/font
 golang.org/x/image/font/gofont/goregular
 golang.org/x/image/font/opentype
 golang.org/x/image/font/sfnt
+golang.org/x/image/internal/safemath
 golang.org/x/image/math/f64
 golang.org/x/image/math/fixed
-golang.org/x/image/riff
 golang.org/x/image/tiff
 golang.org/x/image/tiff/lzw
 golang.org/x/image/vector
-golang.org/x/image/vp8
-golang.org/x/image/vp8l
-golang.org/x/image/webp
-# golang.org/x/mod v0.35.0
-## explicit; go 1.25.0
+# golang.org/x/mod v0.43.0
+## explicit; go 1.26.0
 golang.org/x/mod/internal/lazyregexp
 golang.org/x/mod/module
 golang.org/x/mod/semver
-# golang.org/x/net v0.55.0
-## explicit; go 1.25.0
+# golang.org/x/net v0.63.0
+## explicit; go 1.26.0
 golang.org/x/net/html
 golang.org/x/net/html/atom
-# golang.org/x/sync v0.20.0
-## explicit; go 1.25.0
+golang.org/x/net/http/httpproxy
+golang.org/x/net/idna
+# golang.org/x/sync v0.25.0
+## explicit; go 1.26.0
 golang.org/x/sync/errgroup
-# golang.org/x/sys v0.45.0
-## explicit; go 1.25.0
+# golang.org/x/sys v0.50.0
+## explicit; go 1.26.0
+golang.org/x/sys/cpu
 golang.org/x/sys/unix
 golang.org/x/sys/windows
-# golang.org/x/text v0.37.0
-## explicit; go 1.25.0
+# golang.org/x/text v0.44.0
+## explicit; go 1.26.0
 golang.org/x/text/collate
 golang.org/x/text/encoding
 golang.org/x/text/encoding/charmap
@@ -740,12 +762,14 @@ golang.org/x/text/language
 golang.org/x/text/message
 golang.org/x/text/message/catalog
 golang.org/x/text/runes
+golang.org/x/text/secure/bidirule
 golang.org/x/text/transform
+golang.org/x/text/unicode/bidi
 golang.org/x/text/unicode/norm
-# golang.org/x/tools v0.44.0
-## explicit; go 1.25.0
+# golang.org/x/tools v0.53.0
+## explicit; go 1.26.0
 golang.org/x/tools/txtar
-# google.golang.org/protobuf v1.36.11
+# google.golang.org/protobuf v1.36.12
 ## explicit; go 1.23
 google.golang.org/protobuf/encoding/prototext
 google.golang.org/protobuf/encoding/protowire
@@ -774,8 +798,3 @@ google.golang.org/protobuf/reflect/protoreflect
 google.golang.org/protobuf/reflect/protoregistry
 google.golang.org/protobuf/runtime/protoiface
 google.golang.org/protobuf/runtime/protoimpl
-# rsc.io/qr v0.2.0
-## explicit
-rsc.io/qr
-rsc.io/qr/coding
-rsc.io/qr/gf256

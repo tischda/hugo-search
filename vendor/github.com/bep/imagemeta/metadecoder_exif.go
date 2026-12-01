@@ -13,25 +13,52 @@ import (
 	"strings"
 )
 
-var markerXMP = []byte("http://ns.adobe.com/xap/1.0/\x00")
-
-const (
-	markerSOI             = 0xffd8
-	markerApp1EXIF        = 0xffe1
-	markerrApp1XMP        = 0xffe1
-	markerApp13           = 0xffed
-	markerSOS             = 0xffda
-	exifHeader            = 0x45786966
-	byteOrderBigEndian    = 0x4d4d
-	byteOrderLittleEndian = 0x4949
-
-	tagNameThumbnailOffset = "ThumbnailOffset"
+var (
+	markerXMP        = []byte("http://ns.adobe.com/xap/1.0/\x00")
+	markerEXIF       = []byte("Exif")
+	markerEXIFHeader = []byte("Exif\x00\x00")
 )
 
-const (
-	xmpMarker  = 0x02bc // EXIF ApplicationNotes
-	iptcMarker = 0x83bb // EXIF IPTC-NAA
-)
+// JPEG segment markers and EXIF header.
+var jpegMarker = struct {
+	soi              uint16
+	eoi              uint16
+	app0             uint16
+	app1EXIF         uint16
+	app1XMP          uint16
+	app13            uint16
+	sos              uint16
+	sof0, sof1, sof2 uint16 // Baseline, Extended sequential, Progressive DCT
+	exifHeader       uint32
+}{
+	soi:        0xffd8,
+	eoi:        0xffd9,
+	app0:       0xffe0,
+	app1EXIF:   0xffe1,
+	app1XMP:    0xffe1,
+	app13:      0xffed,
+	sos:        0xffda,
+	sof0:       0xffc0,
+	sof1:       0xffc1,
+	sof2:       0xffc2,
+	exifHeader: 0x45786966,
+}
+
+// TIFF byte-order markers and EXIF IFD tag IDs.
+var tiffMarker = struct {
+	byteOrderBE, byteOrderLE uint16
+	meaningOfLife            uint16
+	xmp                      uint16 // ApplicationNotes
+	iptc                     uint16 // IPTC-NAA
+}{
+	byteOrderBE:   0x4d4d,
+	byteOrderLE:   0x4949,
+	meaningOfLife: 42,
+	xmp:           0x02bc,
+	iptc:          0x83bb,
+}
+
+const tagNameThumbnailOffset = "ThumbnailOffset"
 
 //go:generate stringer -type=exifType
 
@@ -72,6 +99,7 @@ var exifTypeSize = map[exifType]uint32{
 var (
 	exifFieldsAll   = map[uint16]string{}
 	exifIFDPointers = map[uint16]string{
+		0x014a: "SubIFD",
 		0x8769: "ExifIFDP",
 		0x8825: "GPSInfoIFD",
 		0xa005: "InteroperabilityIFD",
@@ -95,6 +123,7 @@ var (
 		"GPSVersionID":            exifConverters.convertBytesToStringSpaceDelim,
 		"SubjectArea":             exifConverters.convertNumbersToSpaceLimited,
 		"BitsPerSample":           exifConverters.convertNumbersToSpaceLimited,
+		"YCbCrSubSampling":        exifConverters.convertNumbersToSpaceLimited,
 		"PageNumber":              exifConverters.convertNumbersToSpaceLimited,
 		"StripByteCounts":         exifConverters.convertNumbersToSpaceLimited,
 		"StripOffsets":            exifConverters.convertNumbersToSpaceLimited,
@@ -106,8 +135,31 @@ var (
 		"LensInfo":                exifConverters.convertRatsToSpaceLimited,
 		"Padding":                 exifConverters.convertBinaryData,
 		"UserComment":             exifConverters.convertUserComment,
+		"CFAPattern2":             exifConverters.convertBytesToStringSpaceDelim,
+		"CFARepeatPatternDim":     exifConverters.convertNumbersToSpaceLimited,
+		"DefaultCropOrigin":       exifConverters.convertNumbersToSpaceLimited,
+		"DefaultCropSize":         exifConverters.convertNumbersToSpaceLimited,
+		"DefaultScale":            exifConverters.convertRatsToSpaceLimited,
+		"ActiveArea":              exifConverters.convertNumbersToSpaceLimited,
+		"ColorMatrix1":            exifConverters.convertRatsToSpaceLimited,
+		"ColorMatrix2":            exifConverters.convertRatsToSpaceLimited,
+		"AnalogBalance":           exifConverters.convertRatsToSpaceLimited,
+		"AsShotNeutral":           exifConverters.convertRatsToSpaceLimited,
+		"AsShotWhiteXY":           exifConverters.convertRatsToSpaceLimited,
+		"DNGVersion":              exifConverters.convertBytesToStringSpaceDelim,
+		"DNGBackwardVersion":      exifConverters.convertBytesToStringSpaceDelim,
+		"TIFF-EPStandardID":       exifConverters.convertBytesToStringSpaceDelim,
+		"CR2CFAPattern":           exifConverters.convertBytesToStringSpaceDelim,
+		"RawImageSegmentation":    exifConverters.convertNumbersToSpaceLimited,
+		"SonyToneCurve":           exifConverters.convertNumbersToSpaceLimited,
+		"ThumbnailImageValidArea": exifConverters.convertNumbersToSpaceLimited,
+		"BlackLevelRepeatDim":     exifConverters.convertNumbersToSpaceLimited,
+		"MaskedAreas":             exifConverters.convertNumbersToSpaceLimited,
 		"CFAPattern": func(ctx valueConverterContext, v any) any {
-			b := v.([]byte)
+			b, ok := typeAssert[[]byte](ctx, v)
+			if !ok {
+				return v
+			}
 			horizontalRepeat := ctx.s.byteOrder.Uint16(b[:2])
 			verticalRepeat := ctx.s.byteOrder.Uint16(b[2:])
 			repeatLen := int(horizontalRepeat) * int(verticalRepeat)
@@ -192,7 +244,7 @@ func (e *metaDecoderEXIF) doConvertValue(typ exifType, r io.Reader) any {
 		if d == 0 {
 			return undef
 		}
-		r, err := NewRat[uint32](n, d)
+		r, err := NewRat(n, d)
 		if err != nil {
 			e.opts.Warnf("failed to convert rational: %v", err)
 			return 0
@@ -202,7 +254,7 @@ func (e *metaDecoderEXIF) doConvertValue(typ exifType, r io.Reader) any {
 		return e.read4sr(r)
 	case exifTypeSignedRat8:
 		n, d := e.read4sr(r), e.read4sr(r)
-		r, err := NewRat[int32](n, d)
+		r, err := NewRat(n, d)
 		if err != nil {
 			e.opts.Warnf("failed to convert signed rational: %v", err)
 			return 0
@@ -261,9 +313,9 @@ func (e *metaDecoderEXIF) decode() (err error) {
 	byteOrderTag := e.read2()
 
 	switch byteOrderTag {
-	case byteOrderBigEndian:
+	case tiffMarker.byteOrderBE:
 		e.byteOrder = binary.BigEndian
-	case byteOrderLittleEndian:
+	case tiffMarker.byteOrderLE:
 		e.byteOrder = binary.LittleEndian
 	default:
 		return nil
@@ -306,6 +358,7 @@ func (e *metaDecoderEXIF) decode() (err error) {
 //   - 4 bytes for the value itself, if it fits, otherwise for a pointer to another location where the data may be found;
 //     this could be a pointer to the beginning of another IFD.
 func (e *metaDecoderEXIF) decodeTag(namespace string) error {
+	e.opts.countTag()
 	tagID := e.read2()
 	dataType := e.read2()
 	count := e.read4()
@@ -338,11 +391,13 @@ func (e *metaDecoderEXIF) decodeTag(namespace string) error {
 
 	size, ok := exifTypeSize[typ]
 	if !ok {
-		return newInvalidFormatErrorf("unknown EXIF type %d", typ)
+		// Skip malformed entries (e.g. zero-padded IFDs), as exiftool does.
+		e.skip(4)
+		return nil
 	}
 	valLen := size * count
 
-	if tagID == xmpMarker {
+	if tagID == tiffMarker.xmp {
 		if !e.opts.Sources.Has(XMP) {
 			e.skip(4)
 			return nil
@@ -362,7 +417,7 @@ func (e *metaDecoderEXIF) decodeTag(namespace string) error {
 
 	}
 
-	if tagID == iptcMarker {
+	if tagID == tiffMarker.iptc {
 		if !e.opts.Sources.Has(IPTC) {
 			e.skip(4)
 			return nil
@@ -431,12 +486,27 @@ func (e *metaDecoderEXIF) decodeTag(namespace string) error {
 	}
 
 	if isIFDPointer {
-		offset, ok := val.(uint32)
-		if !ok {
+		switch v := val.(type) {
+		case uint32:
+			return e.decodeTagsAt(path.Join(namespace, ifd), int64(v))
+		case []any:
+			// SubIFDs (0x014a) can be an array of IFD offsets.
+			// Number them to match exiftool: SubIFD, SubIFD1, SubIFD2, etc.
+			for i, item := range v {
+				if offset, ok := item.(uint32); ok {
+					ns := path.Join(namespace, ifd)
+					if i > 0 {
+						ns = path.Join(namespace, fmt.Sprintf("%s%d", ifd, i))
+					}
+					if err := e.decodeTagsAt(ns, int64(offset)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		default:
 			return newInvalidFormatErrorf("invalid IFD pointer value")
 		}
-		namespace := path.Join(namespace, ifd)
-		return e.decodeTagsAt(namespace, int64(offset))
 	}
 
 	if convert, found := exifValueConverterMap[tagName]; found {
@@ -455,7 +525,9 @@ func (e *metaDecoderEXIF) decodeTag(namespace string) error {
 
 	if tagName == tagNameThumbnailOffset {
 		// When set, thumbnailOffset is set to the offset of the EXIF data in the original file.
-		val = val.(uint32) + uint32(e.readerOffset+e.thumbnailOffset)
+		if v, ok := typeAssert[uint32](e.valueConverterCtx, val); ok {
+			val = v + uint32(e.readerOffset+e.thumbnailOffset)
+		}
 	}
 
 	tagInfo.Value = val
@@ -484,7 +556,8 @@ func (e *metaDecoderEXIF) decodeTagsAt(namespace string, offset int64) error {
 		func() error {
 			e.seek(offset + e.readerOffset)
 			return e.decodeTags(namespace)
-		})
+		},
+	)
 }
 
 type valueConverterContext struct {

@@ -73,7 +73,7 @@ func (rb *Bitmap) WriteTo(stream io.Writer) (int64, error) {
 			return n, err
 		}
 		written, err := c.WriteTo(stream)
-		n += int64(written)
+		n += written
 		if err != nil {
 			return n, err
 		}
@@ -92,35 +92,26 @@ func (rb *Bitmap) FromUnsafeBytes(data []byte) (p int64, err error) {
 		return 0, err
 	}
 	size := binary.LittleEndian.Uint64(sizeBuf)
+	if size > maxPortableBucketCount {
+		rb.highlowcontainer.resize(0)
+		return 0, fmt.Errorf("error in bitmap.UnsafeFromBytes: invalid bucket count %d", size)
+	}
 
-	rb.highlowcontainer.resize(0)
-	if cap(rb.highlowcontainer.keys) >= int(size) {
-		rb.highlowcontainer.keys = rb.highlowcontainer.keys[:size]
-	} else {
-		rb.highlowcontainer.keys = make([]uint32, size)
-	}
-	if cap(rb.highlowcontainer.containers) >= int(size) {
-		rb.highlowcontainer.containers = rb.highlowcontainer.containers[:size]
-	} else {
-		rb.highlowcontainer.containers = make([]*roaring.Bitmap, size)
-	}
-	if cap(rb.highlowcontainer.needCopyOnWrite) >= int(size) {
-		rb.highlowcontainer.needCopyOnWrite = rb.highlowcontainer.needCopyOnWrite[:size]
-	} else {
-		rb.highlowcontainer.needCopyOnWrite = make([]bool, size)
-	}
+	rb.highlowcontainer.reserveForRead(size)
 	for i := uint64(0); i < size; i++ {
 		keyBuf, err := stream.Next(4)
 		if err != nil {
+			rb.highlowcontainer.resize(0)
 			return 0, fmt.Errorf("error in bitmap.UnsafeFromBytes: could not read key #%d: %w", i, err)
 		}
-		rb.highlowcontainer.keys[i] = binary.LittleEndian.Uint32(keyBuf)
-		rb.highlowcontainer.containers[i] = roaring.NewBitmap()
-		n, err := rb.highlowcontainer.containers[i].ReadFrom(stream)
+		c := roaring.NewBitmap()
+		n, err := c.ReadFrom(stream)
 
 		if n == 0 || err != nil {
-			return int64(n), fmt.Errorf("Could not deserialize bitmap for key #%d: %s", i, err)
+			rb.highlowcontainer.resize(0)
+			return n, fmt.Errorf("Could not deserialize bitmap for key #%d: %s", i, err)
 		}
+		rb.highlowcontainer.appendContainer(binary.LittleEndian.Uint32(keyBuf), c, false)
 	}
 
 	return stream.GetReadBytes(), nil
@@ -139,37 +130,28 @@ func (rb *Bitmap) ReadFrom(stream io.Reader) (p int64, err error) {
 	}
 	p += int64(n)
 	size := binary.LittleEndian.Uint64(sizeBuf)
-	rb.highlowcontainer.resize(0)
-	if cap(rb.highlowcontainer.keys) >= int(size) {
-		rb.highlowcontainer.keys = rb.highlowcontainer.keys[:size]
-	} else {
-		rb.highlowcontainer.keys = make([]uint32, size)
+	if size > maxPortableBucketCount {
+		rb.highlowcontainer.resize(0)
+		return p, fmt.Errorf("error in bitmap.readFrom: invalid bucket count %d", size)
 	}
-	if cap(rb.highlowcontainer.containers) >= int(size) {
-		rb.highlowcontainer.containers = rb.highlowcontainer.containers[:size]
-	} else {
-		rb.highlowcontainer.containers = make([]*roaring.Bitmap, size)
-	}
-	if cap(rb.highlowcontainer.needCopyOnWrite) >= int(size) {
-		rb.highlowcontainer.needCopyOnWrite = rb.highlowcontainer.needCopyOnWrite[:size]
-	} else {
-		rb.highlowcontainer.needCopyOnWrite = make([]bool, size)
-	}
+	rb.highlowcontainer.reserveForRead(size)
 	keyBuf := sizeBuf[:4]
 	for i := uint64(0); i < size; i++ {
 		n, err = io.ReadFull(stream, keyBuf)
 		if err != nil {
+			rb.highlowcontainer.resize(0)
 			return int64(n), fmt.Errorf("error in bitmap.readFrom: could not read key #%d: %s", i, err)
 		}
 		p += int64(n)
-		rb.highlowcontainer.keys[i] = binary.LittleEndian.Uint32(keyBuf)
-		rb.highlowcontainer.containers[i] = roaring.NewBitmap()
-		n, err := rb.highlowcontainer.containers[i].ReadFrom(stream)
+		c := roaring.NewBitmap()
+		n, err := c.ReadFrom(stream)
 
 		if n == 0 || err != nil {
-			return int64(n), fmt.Errorf("Could not deserialize bitmap for key #%d: %s", i, err)
+			rb.highlowcontainer.resize(0)
+			return n, fmt.Errorf("Could not deserialize bitmap for key #%d: %s", i, err)
 		}
-		p += int64(n)
+		rb.highlowcontainer.appendContainer(binary.LittleEndian.Uint32(keyBuf), c, false)
+		p += n
 	}
 	return p, nil
 }
@@ -187,7 +169,16 @@ func (rb *Bitmap) UnmarshalBinary(data []byte) error {
 	return err
 }
 
-// RunOptimize attempts to further compress the runs of consecutive values found in the bitmap
+// RunOptimize converts each container to its most compact encoding: run-length encoding
+// where it is smaller, and an array or bitmap container where it is not.
+//
+// Some operations that modify a bitmap, such as AddRange and RemoveRange, do not always
+// convert a run container back to an array or bitmap container when the runs stop being
+// the most compact encoding. Such a container can then use more memory and serialized
+// space than needed: in the worst case, the runs of one 65536-value chunk can take about
+// 128 KiB where a bitmap container takes 8 KiB. Calling RunOptimize again after such
+// modifications recovers that space. Consider calling it before serializing a bitmap that
+// was modified since its last call.
 func (rb *Bitmap) RunOptimize() {
 	rb.highlowcontainer.runOptimize()
 }
@@ -208,7 +199,11 @@ func New() *Bitmap {
 }
 
 // Clear resets the Bitmap to be logically empty, but may retain
-// some memory allocations that may speed up future operations
+// some memory allocations that may speed up future operations.
+//
+// Clear also turns copy-on-write off: after Clear, the bitmap behaves like
+// a new Bitmap and GetCopyOnWrite returns false. Call SetCopyOnWrite(true)
+// after Clear to keep using copy-on-write.
 func (rb *Bitmap) Clear() {
 	rb.highlowcontainer.clear()
 }
@@ -249,7 +244,7 @@ func (rb *Bitmap) String() string {
 	counter := 0
 	if i.HasNext() {
 		counter = counter + 1
-		buffer.WriteString(strconv.FormatUint(uint64(i.Next()), 10))
+		buffer.WriteString(strconv.FormatUint(i.Next(), 10))
 	}
 	for i.HasNext() {
 		buffer.WriteString(",")
@@ -259,7 +254,7 @@ func (rb *Bitmap) String() string {
 			buffer.WriteString("...")
 			break
 		}
-		buffer.WriteString(strconv.FormatUint(uint64(i.Next()), 10))
+		buffer.WriteString(strconv.FormatUint(i.Next(), 10))
 	}
 	buffer.WriteString("}")
 	return buffer.String()
@@ -283,7 +278,10 @@ func (rb *Bitmap) ManyIterator() ManyIntIterable64 {
 	return newManyIntIterator(rb)
 }
 
-// Clone creates a copy of the Bitmap
+// Clone creates a copy of the Bitmap.
+// If rb uses copy-on-write (see SetCopyOnWrite), Clone also updates internal
+// state of rb, so concurrent calls to Clone on the same bitmap require
+// synchronization.
 func (rb *Bitmap) Clone() *Bitmap {
 	ptr := new(Bitmap)
 	ptr.highlowcontainer = *rb.highlowcontainer.clone()
@@ -303,8 +301,7 @@ func (rb *Bitmap) Maximum() uint64 {
 
 // Contains returns true if the integer is contained in the bitmap
 func (rb *Bitmap) Contains(x uint64) bool {
-	hb := highbits(x)
-	c := rb.highlowcontainer.getContainer(hb)
+	c := rb.highlowcontainer.getContainerForContains(highbits(x))
 	return c != nil && c.Contains(lowbits(x))
 }
 
@@ -632,6 +629,12 @@ main:
 
 // Xor computes the symmetric difference between two bitmaps and stores the result in the current bitmap
 func (rb *Bitmap) Xor(x2 *Bitmap) {
+	if rb == x2 {
+		// x XOR x is empty; the general loop below would remove containers
+		// from x2 while iterating over it.
+		rb.highlowcontainer.resize(0)
+		return
+	}
 	pos1 := 0
 	pos2 := 0
 	length1 := rb.highlowcontainer.size()
@@ -700,7 +703,7 @@ main:
 				}
 				s2 = x2.highlowcontainer.getKeyAtIndex(pos2)
 			} else {
-				rb.highlowcontainer.getContainerAtIndex(pos1).Or(x2.highlowcontainer.getContainerAtIndex(pos2))
+				rb.highlowcontainer.getWritableContainerAtIndex(pos1).Or(x2.highlowcontainer.getContainerAtIndex(pos2))
 				pos1++
 				pos2++
 				if (pos1 == length1) || (pos2 == length2) {
@@ -1170,7 +1173,7 @@ func Flip(rb *Bitmap, rangeStart, rangeEnd uint64) *Bitmap {
 			c := roaring.NewBitmap()
 			c.Flip(containerStart, containerLast)
 			if !c.IsEmpty() {
-				answer.highlowcontainer.insertNewKeyValueAt(-i-1, uint32(hb), c)
+				answer.highlowcontainer.insertNewKeyValueAt(-j-1, uint32(hb), c)
 			}
 		}
 	}
@@ -1181,9 +1184,17 @@ func Flip(rb *Bitmap, rangeStart, rangeEnd uint64) *Bitmap {
 }
 
 // SetCopyOnWrite sets this bitmap to use copy-on-write so that copies are fast and memory conscious
-// if the parameter is true, otherwise we leave the default where hard copies are made
-// (copy-on-write requires extra care in a threaded context).
+// if the parameter is true, otherwise we leave the default where hard copies are made.
 // Calling SetCopyOnWrite(true) on a bitmap created with FromBuffer is unsafe.
+//
+// Copy-on-write requires extra care in a threaded context. A copy-on-write
+// bitmap shares containers with its copies and records this sharing in
+// internal flags. Some operations that leave the values of a bitmap unchanged
+// still update these flags: rb.Clone() marks the containers of rb as shared,
+// and so do x.Or(rb) and x.Xor(rb) when x also uses copy-on-write. Hence a
+// copy-on-write bitmap must not be used from several goroutines at once, even
+// if every goroutine only calls Clone on it, unless the caller provides
+// synchronization (e.g., a sync.Mutex).
 func (rb *Bitmap) SetCopyOnWrite(val bool) {
 	rb.highlowcontainer.copyOnWrite = val
 }
@@ -1241,6 +1252,7 @@ func (rb *Bitmap) GetSerializedSizeInBytes() uint64 {
 	return rb.highlowcontainer.serializedSizeInBytes()
 }
 
+// Validate checks whether the bitmap's internal containers are coherent.
 func (rb *Bitmap) Validate() error {
 	return rb.highlowcontainer.validate()
 }

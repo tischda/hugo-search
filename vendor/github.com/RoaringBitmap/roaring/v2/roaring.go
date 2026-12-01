@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math/bits"
 	"strconv"
 
 	"github.com/RoaringBitmap/roaring/v2/internal"
@@ -68,10 +69,10 @@ func (rb *Bitmap) DenseSize() uint64 {
 
 	maximum := 1 + uint64(rb.Maximum())
 	if maximum > (capacity - wordSize + 1) {
-		return uint64(capacity >> log2WordSize)
+		return capacity >> log2WordSize
 	}
 
-	return uint64((maximum + (wordSize - 1)) >> log2WordSize)
+	return (maximum + (wordSize - 1)) >> log2WordSize
 }
 
 // ToDense returns a slice of uint64s representing the bitmap as a dense bitmap.
@@ -166,7 +167,7 @@ func (rb *Bitmap) FromDense(bitmap []uint64, doCopy bool) {
 			for _, w := range words {
 				for w != 0 {
 					t := w & -w
-					c.content[pos] = uint16(base + int(popcount(t-1)))
+					c.content[pos] = uint16(base + bits.OnesCount64(t-1))
 					pos++
 					w ^= t
 				}
@@ -223,28 +224,24 @@ func (rb *Bitmap) WriteDenseTo(bitmap []uint64) {
 	}
 }
 
-// Checksum computes a hash (currently FNV-1a) for a bitmap that is suitable for
+// Checksum computes a hash (FNV-1a) for a bitmap that is suitable for
 // using bitmaps as elements in hash sets or as keys in hash maps, as well as
-// generally quicker comparisons.
-// The implementation is biased towards efficiency in little endian machines, so
-// expect some extra CPU cycles and memory to be used if your machine is big endian.
-// Likewise, do not use this to verify integrity unless you are certain you will load
-// the bitmap on a machine with the same endianess used to create it. (Thankfully
-// very few people use big endian machines these days.)
+// generally quick comparisons.
 func (rb *Bitmap) Checksum() uint64 {
 	const (
 		offset = 14695981039346656037
 		prime  = 1099511628211
 	)
 
-	var bytes []byte
-
 	hash := uint64(offset)
 
-	bytes = uint16SliceAsByteSlice(rb.highlowcontainer.keys)
-
-	for _, b := range bytes {
-		hash ^= uint64(b)
+	// Hash the keys (uint16 slice) directly
+	for _, key := range rb.highlowcontainer.keys {
+		// Hash low byte first (little endian)
+		hash ^= uint64(key & 0xFF)
+		hash *= prime
+		// Hash high byte
+		hash ^= uint64(key >> 8)
 		hash *= prime
 	}
 
@@ -255,23 +252,51 @@ func (rb *Bitmap) Checksum() uint64 {
 
 		switch c := c.(type) {
 		case *bitmapContainer:
-			bytes = uint64SliceAsByteSlice(c.bitmap)
+			for _, val := range c.bitmap {
+				// Hash in little-endian byte order (unrolled loop)
+				hash ^= val & 0xFF
+				hash *= prime
+				hash ^= (val >> 8) & 0xFF
+				hash *= prime
+				hash ^= (val >> 16) & 0xFF
+				hash *= prime
+				hash ^= (val >> 24) & 0xFF
+				hash *= prime
+				hash ^= (val >> 32) & 0xFF
+				hash *= prime
+				hash ^= (val >> 40) & 0xFF
+				hash *= prime
+				hash ^= (val >> 48) & 0xFF
+				hash *= prime
+				hash ^= (val >> 56) & 0xFF
+				hash *= prime
+			}
 		case *arrayContainer:
-			bytes = uint16SliceAsByteSlice(c.content)
+			for _, val := range c.content {
+				// Hash low byte first (little endian)
+				hash ^= uint64(val & 0xFF)
+				hash *= prime
+				// Hash high byte
+				hash ^= uint64(val >> 8)
+				hash *= prime
+			}
 		case *runContainer16:
-			bytes = interval16SliceAsByteSlice(c.iv)
+			for _, iv := range c.iv {
+				// Hash start (uint16)
+				hash ^= uint64(iv.start & 0xFF)
+				hash *= prime
+				hash ^= uint64(iv.start >> 8)
+				hash *= prime
+				// Hash length (uint16)
+				hash ^= uint64(iv.length & 0xFF)
+				hash *= prime
+				hash ^= uint64(iv.length >> 8)
+				hash *= prime
+			}
 		default:
 			panic("invalid container type")
 		}
 
-		if len(bytes) == 0 {
-			panic("empty containers are not supported")
-		}
-
-		for _, b := range bytes {
-			hash ^= uint64(b)
-			hash *= prime
-		}
 	}
 
 	return hash
@@ -322,14 +347,18 @@ func (rb *Bitmap) ReadFrom(reader io.Reader, cookieHeader ...byte) (p int64, err
 }
 
 // MustReadFrom calls ReadFrom internally.
-// After deserialization Validate will be called.
-// If the Bitmap fails to validate, a panic with the validation error will be thrown
+// A read error is returned and Validate is not called.
+// After a successful read, Validate is called.
+// If the bitmap fails to validate, a panic with the validation error is thrown.
 func (rb *Bitmap) MustReadFrom(reader io.Reader, cookieHeader ...byte) (p int64, err error) {
-	rb.ReadFrom(reader, cookieHeader...)
-	if err := rb.Validate(); err != nil {
+	p, err = rb.ReadFrom(reader, cookieHeader...)
+	if err != nil {
+		return p, err
+	}
+	if err = rb.Validate(); err != nil {
 		panic(err)
 	}
-	return
+	return p, nil
 }
 
 // FromBuffer creates a bitmap from its serialized version stored in buffer (E.g., as written by WriteTo).
@@ -369,7 +398,16 @@ func (rb *Bitmap) FromBuffer(buf []byte) (p int64, err error) {
 	return
 }
 
-// RunOptimize attempts to further compress the runs of consecutive values found in the bitmap
+// RunOptimize converts each container to its most compact encoding: run-length encoding
+// where it is smaller, and an array or bitmap container where it is not.
+//
+// Some operations that modify a bitmap, such as AddRange and RemoveRange, do not always
+// convert a run container back to an array or bitmap container when the runs stop being
+// the most compact encoding. Such a container can then use more memory and serialized
+// space than needed: in the worst case, the runs of one 65536-value chunk can take about
+// 128 KiB where a bitmap container takes 8 KiB. Calling RunOptimize again after such
+// modifications recovers that space. Consider calling it before serializing a bitmap that
+// was modified since its last call.
 func (rb *Bitmap) RunOptimize() {
 	rb.highlowcontainer.runOptimize()
 }
@@ -403,7 +441,12 @@ func New() *Bitmap {
 }
 
 // Clear resets the Bitmap to be logically empty, but may retain
-// some memory allocations that may speed up future operations
+// some memory allocations that may speed up future operations.
+//
+// Clear also turns copy-on-write off: after Clear, the bitmap behaves like
+// a new Bitmap and GetCopyOnWrite returns false, whether copy-on-write was
+// enabled with SetCopyOnWrite or set internally by FromBuffer. Call
+// SetCopyOnWrite(true) after Clear to keep using copy-on-write.
 func (rb *Bitmap) Clear() {
 	rb.highlowcontainer.clear()
 }
@@ -611,7 +654,7 @@ func (ii *intReverseIterator) init() {
 			ii.shortIter = reverseIterator{t.content, len(t.content) - 1}
 			ii.iter = &ii.shortIter
 		case *runContainer16:
-			index := int(len(t.iv)) - 1
+			index := len(t.iv) - 1
 			pos := uint16(0)
 
 			if index >= 0 {
@@ -1008,7 +1051,10 @@ func (rb *Bitmap) UnsetIterator(start, end uint64) IntPeekable {
 	return p
 }
 
-// Clone creates a copy of the Bitmap
+// Clone creates a copy of the Bitmap.
+// If rb uses copy-on-write (see SetCopyOnWrite), Clone also updates internal
+// state of rb, so concurrent calls to Clone on the same bitmap require
+// synchronization.
 func (rb *Bitmap) Clone() *Bitmap {
 	ptr := new(Bitmap)
 	ptr.highlowcontainer = *rb.highlowcontainer.clone()
@@ -1034,9 +1080,19 @@ func (rb *Bitmap) Maximum() uint32 {
 
 // Contains returns true if the integer is contained in the bitmap
 func (rb *Bitmap) Contains(x uint32) bool {
-	hb := highbits(x)
-	c := rb.highlowcontainer.getContainer(hb)
-	return c != nil && c.contains(lowbits(x))
+	c := rb.highlowcontainer.getContainerForContains(highbits(x))
+	lb := lowbits(x)
+	switch t := c.(type) {
+	case *bitmapContainer:
+		return t.contains(lb)
+	case *arrayContainer:
+		return t.contains(lb)
+	case *runContainer16:
+		return t.contains(lb)
+	case nil:
+		return false
+	}
+	return c.contains(lb)
 }
 
 // ContainsInt returns true if the integer is contained in the bitmap (this is a convenience method, the parameter is casted to uint32 and Contains is called)
@@ -1246,6 +1302,79 @@ func (rb *Bitmap) Rank(x uint32) uint64 {
 		}
 	}
 	return size
+}
+
+// CardinalityInRange returns the number of integers that are in the half-open range [start, end).
+// It is equivalent to Rank(uint32(end-1)) - Rank(uint32(start-1)) for start > 0,
+// but is optimized to only scan containers that overlap the range, making it
+// O(k) in the number of containers spanned by [start, end) rather than O(n)
+// in total containers. The parameter type is uint64 to allow end = 1<<32
+// (the full 32-bit range).
+func (rb *Bitmap) CardinalityInRange(start, end uint64) uint64 {
+	if end > MaxUint32+1 {
+		end = MaxUint32 + 1
+	}
+	if start >= end {
+		return 0
+	}
+
+	hbStart := highbits(uint32(start))
+	hbEnd := highbits(uint32(end - 1)) // end-1 is the last included value
+
+	size := rb.highlowcontainer.size()
+
+	// Binary-search to find the first container index >= hbStart.
+	startIdx := rb.highlowcontainer.getIndex(hbStart)
+	if startIdx < 0 {
+		startIdx = -startIdx - 1 // insertion point
+	}
+	if startIdx >= size {
+		return 0
+	}
+
+	result := uint64(0)
+
+	// Handle the case where start and end are in the same container.
+	if hbStart == hbEnd {
+		key := rb.highlowcontainer.getKeyAtIndex(startIdx)
+		if key == hbStart {
+			lo := uint(lowbits(uint32(start)))
+			hi := uint(lowbits(uint32(end-1))) + 1
+			return uint64(rb.highlowcontainer.getContainerAtIndex(startIdx).getCardinalityInRange(lo, hi))
+		}
+		return 0
+	}
+
+	// Handle the first container (may be partial).
+	key := rb.highlowcontainer.getKeyAtIndex(startIdx)
+	if key == hbStart {
+		lo := uint(lowbits(uint32(start)))
+		result += uint64(rb.highlowcontainer.getContainerAtIndex(startIdx).getCardinalityInRange(lo, 1<<16))
+		startIdx++
+	}
+
+	// Binary-search to find the last container index <= hbEnd.
+	endIdx := rb.highlowcontainer.getIndex(hbEnd)
+	endPresent := endIdx >= 0
+	if endIdx < 0 {
+		endIdx = -endIdx - 2 // index of the last container with key < hbEnd
+	}
+
+	// Tight loop over middle containers — no per-iteration key comparisons.
+	for i := startIdx; i <= endIdx; i++ {
+		if endPresent && i == endIdx {
+			break // this is the end container, handled below
+		}
+		result += uint64(rb.highlowcontainer.getContainerAtIndex(i).getCardinality())
+	}
+
+	// Handle the last container (may be partial).
+	if endPresent {
+		hi := uint(lowbits(uint32(end-1))) + 1
+		result += uint64(rb.highlowcontainer.getContainerAtIndex(endIdx).getCardinalityInRange(0, hi))
+	}
+
+	return result
 }
 
 // Select returns the xth integer in the bitmap. If you pass 0, you get
@@ -1487,7 +1616,8 @@ main:
 // Xor computes the symmetric difference between two bitmaps and stores the result in the current bitmap
 func (rb *Bitmap) Xor(x2 *Bitmap) {
 	if rb == x2 {
-		rb.Clear()
+		// the result is empty; keep the copy-on-write setting, unlike Clear
+		rb.highlowcontainer.resize(0)
 		return
 	}
 	pos1 := 0
@@ -1504,21 +1634,26 @@ func (rb *Bitmap) Xor(x2 *Bitmap) {
 					break
 				}
 			} else if s1 > s2 {
-				rb.highlowcontainer.insertNewKeyValueAt(pos1, x2.highlowcontainer.getKeyAtIndex(pos2), x2.highlowcontainer.getContainerAtIndex(pos2).clone())
-				length1++
-				pos1++
-				pos2++
+				// A source-only key must be inserted at pos1. Inserting in
+				// place shifts the aligned suffix once per inserted key, which
+				// is quadratic when many keys are interleaved. Finish the merge
+				// into fresh slices in a single linear pass instead.
+				rb.highlowcontainer.mergeBulk(&x2.highlowcontainer, pos1, pos1, pos2, true)
+				return
 			} else {
-				// TODO: couple be computed in-place for reduced memory usage
-				c := rb.highlowcontainer.getContainerAtIndex(pos1).xor(x2.highlowcontainer.getContainerAtIndex(pos2))
+				c := rb.highlowcontainer.getWritableContainerAtIndex(pos1).ixor(x2.highlowcontainer.getContainerAtIndex(pos2))
 				if !c.isEmpty() {
 					rb.highlowcontainer.setContainerAtIndex(pos1, c)
 					pos1++
+					pos2++
 				} else {
-					rb.highlowcontainer.removeAtIndex(pos1)
-					length1--
+					// The aligned containers cancelled out. Removing pos1 in
+					// place would shift the suffix once per removed key (also
+					// quadratic), so finish the merge into fresh slices,
+					// dropping this now-empty container.
+					rb.highlowcontainer.mergeBulk(&x2.highlowcontainer, pos1, pos1+1, pos2+1, true)
+					return
 				}
-				pos2++
 			}
 		} else {
 			break
@@ -1548,14 +1683,13 @@ main:
 				}
 				s1 = rb.highlowcontainer.getKeyAtIndex(pos1)
 			} else if s1 > s2 {
-				rb.highlowcontainer.insertNewKeyValueAt(pos1, s2, x2.highlowcontainer.getContainerAtIndex(pos2).clone())
-				pos1++
-				length1++
-				pos2++
-				if pos2 == length2 {
-					break main
-				}
-				s2 = x2.highlowcontainer.getKeyAtIndex(pos2)
+				// The receiver has run ahead of the source: a source-only key
+				// must be inserted at pos1. Inserting in place shifts the
+				// aligned suffix once per inserted key, which is quadratic when
+				// many source-only keys are interleaved. Finish the merge into
+				// fresh slices in a single linear pass instead.
+				rb.highlowcontainer.mergeBulk(&x2.highlowcontainer, pos1, pos1, pos2, false)
+				return
 			} else {
 				newcont := rb.highlowcontainer.getUnionedWritableContainer(pos1, x2.highlowcontainer.getContainerAtIndex(pos2))
 				rb.highlowcontainer.replaceKeyAndContainerAtIndex(pos1, s1, newcont, false)
@@ -1577,7 +1711,8 @@ main:
 // AndNot computes the difference between two bitmaps and stores the result in the current bitmap
 func (rb *Bitmap) AndNot(x2 *Bitmap) {
 	if rb == x2 {
-		rb.Clear()
+		// the result is empty; keep the copy-on-write setting, unlike Clear
+		rb.highlowcontainer.resize(0)
 		return
 	}
 	pos1 := 0
@@ -1879,11 +2014,11 @@ func (rb *Bitmap) Flip(rangeStart, rangeEnd uint64) {
 	for hb := hbStart; hb <= hbLast; hb++ {
 		var containerStart uint32
 		if hb == hbStart {
-			containerStart = uint32(lbStart)
+			containerStart = lbStart
 		}
 		containerLast := max
 		if hb == hbLast {
-			containerLast = uint32(lbLast)
+			containerLast = lbLast
 		}
 
 		i := rb.highlowcontainer.getIndex(uint16(hb))
@@ -1949,7 +2084,7 @@ func (rb *Bitmap) AddRange(rangeStart, rangeEnd uint64) {
 // The function uses 64-bit parameters even though a Bitmap stores 32-bit values because it is allowed and meaningful to use [0,uint64(0x100000000)) as a range
 // while uint64(0x100000000) cannot be represented as a 32-bit value.
 func (rb *Bitmap) RemoveRange(rangeStart, rangeEnd uint64) {
-	if rangeStart >= rangeEnd {
+	if rangeStart >= rangeEnd || rangeStart > MaxUint32 {
 		return
 	}
 	if rangeEnd-1 > MaxUint32 {
@@ -2039,11 +2174,11 @@ func Flip(bm *Bitmap, rangeStart, rangeEnd uint64) *Bitmap {
 	for hb := hbStart; hb <= hbLast; hb++ {
 		var containerStart uint32
 		if hb == hbStart {
-			containerStart = uint32(lbStart)
+			containerStart = lbStart
 		}
 		containerLast := max
 		if hb == hbLast {
-			containerLast = uint32(lbLast)
+			containerLast = lbLast
 		}
 
 		i := bm.highlowcontainer.getIndex(uint16(hb))
@@ -2068,9 +2203,17 @@ func Flip(bm *Bitmap, rangeStart, rangeEnd uint64) *Bitmap {
 }
 
 // SetCopyOnWrite sets this bitmap to use copy-on-write so that copies are fast and memory conscious
-// if the parameter is true, otherwise we leave the default where hard copies are made
-// (copy-on-write requires extra care in a threaded context).
+// if the parameter is true, otherwise we leave the default where hard copies are made.
 // Calling SetCopyOnWrite(true) on a bitmap created with FromBuffer is unsafe.
+//
+// Copy-on-write requires extra care in a threaded context. A copy-on-write
+// bitmap shares containers with its copies and records this sharing in
+// internal flags. Some operations that leave the values of a bitmap unchanged
+// still update these flags: rb.Clone() marks the containers of rb as shared,
+// and so do x.Or(rb) and x.Xor(rb) when x also uses copy-on-write. Hence a
+// copy-on-write bitmap must not be used from several goroutines at once, even
+// if every goroutine only calls Clone on it, unless the caller provides
+// synchronization (e.g., a sync.Mutex).
 func (rb *Bitmap) SetCopyOnWrite(val bool) {
 	rb.highlowcontainer.copyOnWrite = val
 }
@@ -2141,8 +2284,8 @@ func (rb *Bitmap) PreviousValue(target uint32) int64 {
 		return -1
 	}
 
-	originalKey := highbits(uint32(target))
-	query := lowbits(uint32(target))
+	originalKey := highbits(target)
+	query := lowbits(target)
 	var prevValue int64
 	prevValue = -1
 	containerIndex := rb.highlowcontainer.advanceUntil(originalKey, -1)
@@ -2209,28 +2352,30 @@ func (rb *Bitmap) NextAbsentValue(target uint32) int64 {
 		return int64(target)
 	}
 
+	// keyspace is already key<<16. 1<<16 means the container is exhausted.
 	container := rb.highlowcontainer.getContainer(containerKey)
 	nextValue = int64(container.nextAbsentValue(query))
 	for {
 		if nextValue != (1 << 16) {
-			return int64(combineLoHi32(uint32(nextValue), keyspace))
+			return int64(uint32(nextValue) | keyspace)
 		}
 
 		if containerIndex == rb.highlowcontainer.size()-1 {
-			val, err := container.safeMaximum()
-			if err == nil {
+			if containerKey == 0xFFFF {
 				return -1
 			}
-			return int64(val) + 1
+			return int64(containerKey+1) << 16
 		}
 		containerIndex++
 		nextContainerKey := rb.highlowcontainer.getKeyAtIndex(containerIndex)
-		if containerKey < nextContainerKey {
+		if containerKey+1 < nextContainerKey {
 			// There is a gap between keys
 			// Just increment the current key and shift to get HoB
 			return int64(containerKey+1) << 16
 		}
+
 		containerKey = nextContainerKey
+		keyspace = uint32(containerKey) << 16
 		container = rb.highlowcontainer.getContainer(containerKey)
 		nextValue = int64(container.nextAbsentValue(0))
 	}
@@ -2266,20 +2411,20 @@ func (rb *Bitmap) PreviousAbsentValue(target uint32) int64 {
 		return int64(target)
 	}
 
+	// keyspace is already key<<16. -1 means the container is exhausted.
 	container := rb.highlowcontainer.getContainer(containerKey)
 	prevValue = int64(container.previousAbsentValue(query))
 	for {
 		if prevValue != -1 {
-			return int64(combineLoHi32(uint32(prevValue), keyspace))
+			return int64(uint32(prevValue) | keyspace)
 		}
 
 		if containerIndex == 0 {
-			val, err := container.safeMinimum()
-			if err == nil {
+			if containerKey == 0 {
 				// OR panic, Java panics
 				return -1
 			}
-			return int64(val) - 1
+			return (int64(containerKey) << 16) - 1
 		}
 		containerIndex--
 		nextContainerKey := rb.highlowcontainer.getKeyAtIndex(containerIndex)
@@ -2288,7 +2433,9 @@ func (rb *Bitmap) PreviousAbsentValue(target uint32) int64 {
 			// Just decrement the current key and shift to get HoB of the missing container
 			return (int64(containerKey) << 16) - 1
 		}
+
 		containerKey = nextContainerKey
+		keyspace = uint32(containerKey) << 16
 		container = rb.highlowcontainer.getContainer(containerKey)
 		highestPossible16 := (1 << 16) - 1
 		prevValue = int64(container.previousAbsentValue(uint16(highestPossible16)))
@@ -2374,6 +2521,8 @@ func (rb *Bitmap) Describe() {
 // Validate checks if the bitmap is internally consistent.
 // You may call it after deserialization to check that the bitmap is valid.
 // This function returns an error if the bitmap is invalid, nil otherwise.
+// It does not check that each container uses the most compact encoding:
+// call RunOptimize for that.
 func (rb *Bitmap) Validate() error {
 	return rb.highlowcontainer.validate()
 }

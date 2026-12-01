@@ -17,37 +17,25 @@ import (
 	"errors"
 	"html"
 	"html/template"
-	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gohugoio/hugo/common/hhtml"
 	"github.com/spf13/cast"
 )
 
-var (
-	tagRE        = regexp.MustCompile(`^<(/)?([^ ]+?)(?:(\s*/)| .*?)?>`)
-	htmlSinglets = map[string]bool{
-		"br": true, "col": true, "link": true,
-		"base": true, "img": true, "param": true,
-		"area": true, "hr": true, "input": true,
-	}
-)
-
-type htmlTag struct {
-	name    string
-	pos     int
-	openTag bool
-}
-
 // Truncate truncates the string in s to the specified length.
-func (ns *Namespace) Truncate(s any, options ...any) (template.HTML, error) {
+// If the text or the ellipsis is of type template.HTML, the result is template.HTML, else a string.
+func (ns *Namespace) Truncate(s any, options ...any) (any, error) {
 	length, err := cast.ToIntE(s)
 	if err != nil {
 		return "", err
 	}
 	var textParam any
 	var ellipsis string
+	var isHTMLEllipsis bool
 
 	switch len(options) {
 	case 0:
@@ -61,9 +49,7 @@ func (ns *Namespace) Truncate(s any, options ...any) (template.HTML, error) {
 		if err != nil {
 			return "", errors.New("ellipsis must be a string")
 		}
-		if _, ok := options[0].(template.HTML); !ok {
-			ellipsis = html.EscapeString(ellipsis)
-		}
+		_, isHTMLEllipsis = options[0].(template.HTML)
 	default:
 		return "", errors.New("too many arguments passed to truncate")
 	}
@@ -75,86 +61,104 @@ func (ns *Namespace) Truncate(s any, options ...any) (template.HTML, error) {
 
 	_, isHTML := textParam.(template.HTML)
 
+	t := truncator{length: length}
+
+	if !isHTML {
+		end, cut := t.scanText(text, 0, len(text))
+		if !cut {
+			end, ellipsis = len(text), ""
+		}
+		if !isHTMLEllipsis {
+			return text[:end] + ellipsis, nil
+		}
+		return template.HTML(html.EscapeString(text[:end]) + ellipsis), nil
+	}
+
+	if !isHTMLEllipsis {
+		ellipsis = html.EscapeString(ellipsis)
+	}
+
 	if utf8.RuneCountInString(text) <= length {
-		if isHTML {
-			return template.HTML(text), nil
-		}
-		return template.HTML(html.EscapeString(text)), nil
-	}
-
-	tags := []htmlTag{}
-	var lastWordIndex, lastNonSpace, currentLen, endTextPos, nextTag int
-
-	for i, r := range text {
-		if i < nextTag {
-			continue
-		}
-
-		if isHTML {
-			// Make sure we keep tagname of HTML tags
-			slice := text[i:]
-			m := tagRE.FindStringSubmatchIndex(slice)
-			if len(m) > 0 && m[0] == 0 {
-				nextTag = i + m[1]
-				tagname := strings.Fields(slice[m[4]:m[5]])[0]
-				lastWordIndex = lastNonSpace
-				_, singlet := htmlSinglets[tagname]
-				if !singlet && m[6] == -1 {
-					tags = append(tags, htmlTag{name: tagname, pos: i, openTag: m[2] == -1})
-				}
-
-				continue
-			}
-		}
-
-		currentLen++
-		if unicode.IsSpace(r) {
-			lastWordIndex = lastNonSpace
-		} else if unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana) {
-			lastWordIndex = lastNonSpace
-			lastNonSpace = i + utf8.RuneLen(r)
-			if currentLen <= length {
-				lastWordIndex = lastNonSpace
-			}
-		} else {
-			lastNonSpace = i + utf8.RuneLen(r)
-		}
-
-		if currentLen > length {
-			if lastWordIndex == 0 {
-				endTextPos = i
-			} else {
-				endTextPos = lastWordIndex
-			}
-			out := text[0:endTextPos]
-			if isHTML {
-				out += ellipsis
-				// Close out any open HTML tags
-				var currentTag *htmlTag
-				for i := len(tags) - 1; i >= 0; i-- {
-					tag := tags[i]
-					if tag.pos >= endTextPos || currentTag != nil {
-						if currentTag != nil && currentTag.name == tag.name {
-							currentTag = nil
-						}
-						continue
-					}
-
-					if tag.openTag {
-						out += ("</" + tag.name + ">")
-					} else {
-						currentTag = &tag
-					}
-				}
-
-				return template.HTML(out), nil
-			}
-			return template.HTML(html.EscapeString(out) + ellipsis), nil
-		}
-	}
-
-	if isHTML {
 		return template.HTML(text), nil
 	}
-	return template.HTML(html.EscapeString(text)), nil
+
+	sc := hhtml.NewScanner(text, 0)
+	for {
+		textStart := sc.Pos()
+		tok, ok := sc.Next(len(text))
+		textEnd := len(text)
+		if ok {
+			textEnd = tok.Start
+		}
+		if end, cut := t.scanText(text, textStart, textEnd); cut {
+			return template.HTML(truncateHTML(text, end, ellipsis)), nil
+		}
+		if !ok {
+			return template.HTML(text), nil
+		}
+		t.lastWordIndex = t.lastNonSpace
+		if tok.Type == hhtml.StartTag && !tok.SelfClosing && hhtml.IsRawTextElement(tok.Name) {
+			sc.SkipRawText(len(text), tok.Name)
+		}
+	}
+}
+
+// truncateHTML returns s[:end] followed by ellipsis and the end tags of
+// the elements left open.
+func truncateHTML(s string, end int, ellipsis string) string {
+	var buf [16]string
+	stack := buf[:0]
+	sc := hhtml.NewScanner(s, 0)
+	for {
+		tok, ok := sc.Next(end)
+		if !ok {
+			break
+		}
+		stack = hhtml.UpdateElementStack(&sc, stack, tok, end)
+	}
+
+	var b strings.Builder
+	b.WriteString(s[:end])
+	b.WriteString(ellipsis)
+	for _, name := range slices.Backward(stack) {
+		b.WriteString("</")
+		b.WriteString(name)
+		b.WriteString(">")
+	}
+	return b.String()
+}
+
+type truncator struct {
+	length        int
+	currentLen    int
+	lastWordIndex int
+	lastNonSpace  int
+}
+
+// scanText counts the runes in the text s[start:end].
+// If length is exceeded, it returns the position to cut s at and true.
+func (t *truncator) scanText(s string, start, end int) (int, bool) {
+	for i, r := range s[start:end] {
+		i += start
+		t.currentLen++
+		if unicode.IsSpace(r) {
+			t.lastWordIndex = t.lastNonSpace
+		} else if unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana) {
+			t.lastWordIndex = t.lastNonSpace
+			t.lastNonSpace = i + utf8.RuneLen(r)
+			if t.currentLen <= t.length {
+				t.lastWordIndex = t.lastNonSpace
+			}
+		} else {
+			t.lastNonSpace = i + utf8.RuneLen(r)
+		}
+
+		if t.currentLen > t.length {
+			if t.lastWordIndex == 0 {
+				return i, true
+			}
+			return t.lastWordIndex, true
+		}
+	}
+	return 0, false
 }

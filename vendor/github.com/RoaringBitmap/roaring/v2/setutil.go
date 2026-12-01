@@ -202,10 +202,22 @@ func intersects2by2(
 	set1 []uint16,
 	set2 []uint16,
 ) bool {
-	// could be optimized if one set is much larger than the other one
 	if (len(set1) == 0) || (len(set2) == 0) {
 		return false
 	}
+	if len(set1)*64 < len(set2) {
+		return onesidedgallopingintersect2by2Bool(set1, set2)
+	} else if len(set2)*64 < len(set1) {
+		return onesidedgallopingintersect2by2Bool(set2, set1)
+	} else {
+		return intersects2by2Bool(set1, set2)
+	}
+}
+
+func intersects2by2Bool(
+	set1 []uint16,
+	set2 []uint16,
+) bool {
 	index1 := 0
 	index2 := 0
 	value1 := set1[index1]
@@ -244,6 +256,38 @@ mainwhile:
 	return false
 }
 
+func onesidedgallopingintersect2by2Bool(
+	smallset []uint16,
+	largeset []uint16,
+) bool {
+	k1 := 0
+	k2 := 0
+	s1 := largeset[k1]
+	s2 := smallset[k2]
+mainwhile:
+	for {
+		if s1 < s2 {
+			k1 = advanceUntil(largeset, k1, len(largeset), s2)
+			if k1 == len(largeset) {
+				break mainwhile
+			}
+			s1 = largeset[k1]
+		}
+		if s2 < s1 {
+			k2++
+			if k2 == len(smallset) {
+				break mainwhile
+			}
+			s2 = smallset[k2]
+		} else {
+			// (set2[k2] == set1[k1])
+			return true
+		}
+
+	}
+	return false
+}
+
 func localintersect2by2(
 	set1 []uint16,
 	set2 []uint16,
@@ -252,21 +296,19 @@ func localintersect2by2(
 	if (len(set1) == 0) || (len(set2) == 0) {
 		return 0
 	}
-	k1 := 0
-	k2 := 0
 	pos := 0
 	buffer = buffer[:cap(buffer)]
-	s1 := set1[k1]
-	s2 := set2[k2]
+	s1 := set1[0]
+	s2 := set2[0]
 mainwhile:
 	for {
 		if s2 < s1 {
 			for {
-				k2++
-				if k2 == len(set2) {
+				if len(set2) <= 1 {
 					break mainwhile
 				}
-				s2 = set2[k2]
+				set2 = set2[1:]
+				s2 = set2[0]
 				if s2 >= s1 {
 					break
 				}
@@ -274,29 +316,28 @@ mainwhile:
 		}
 		if s1 < s2 {
 			for {
-				k1++
-				if k1 == len(set1) {
+				if len(set1) <= 1 {
 					break mainwhile
 				}
-				s1 = set1[k1]
+				set1 = set1[1:]
+				s1 = set1[0]
 				if s1 >= s2 {
 					break
 				}
 			}
 		} else {
-			// (set2[k2] == set1[k1])
 			buffer[pos] = s1
 			pos++
-			k1++
-			if k1 == len(set1) {
+			if len(set1) <= 1 {
 				break
 			}
-			s1 = set1[k1]
-			k2++
-			if k2 == len(set2) {
+			set1 = set1[1:]
+			s1 = set1[0]
+			if len(set2) <= 1 {
 				break
 			}
-			s2 = set2[k2]
+			set2 = set2[1:]
+			s2 = set2[0]
 		}
 	}
 	return pos
@@ -310,20 +351,18 @@ func localintersect2by2Cardinality(
 	if (len(set1) == 0) || (len(set2) == 0) {
 		return 0
 	}
-	index1 := 0
-	index2 := 0
 	pos := 0
-	value1 := set1[index1]
-	value2 := set2[index2]
+	value1 := set1[0]
+	value2 := set2[0]
 mainwhile:
 	for {
 		if value2 < value1 {
 			for {
-				index2++
-				if index2 == len(set2) {
+				if len(set2) <= 1 {
 					break mainwhile
 				}
-				value2 = set2[index2]
+				set2 = set2[1:]
+				value2 = set2[0]
 				if value2 >= value1 {
 					break
 				}
@@ -331,28 +370,27 @@ mainwhile:
 		}
 		if value1 < value2 {
 			for {
-				index1++
-				if index1 == len(set1) {
+				if len(set1) <= 1 {
 					break mainwhile
 				}
-				value1 = set1[index1]
+				set1 = set1[1:]
+				value1 = set1[0]
 				if value1 >= value2 {
 					break
 				}
 			}
 		} else {
-			// (set2[k2] == set1[k1])
 			pos++
-			index1++
-			if index1 == len(set1) {
+			if len(set1) <= 1 {
 				break
 			}
-			value1 = set1[index1]
-			index2++
-			if index2 == len(set2) {
+			set1 = set1[1:]
+			value1 = set1[0]
+			if len(set2) <= 1 {
 				break
 			}
-			value2 = set2[index2]
+			set2 = set2[1:]
+			value2 = set2[0]
 		}
 	}
 	return pos
@@ -534,6 +572,27 @@ func binarySearch(array []uint16, ikey uint16) int {
 		}
 	}
 	return -(low + 1)
+}
+
+// searchUint16 returns the index of ikey in the sorted array, or -1 if
+// it is absent.
+func searchUint16(array []uint16, ikey uint16) int {
+	low, high := 0, len(array)
+	for high-low > 16 {
+		middle := int(uint(low+high) >> 1)
+		if array[middle] < ikey {
+			low = middle + 1
+		} else {
+			high = middle
+		}
+	}
+	for low < high && array[low] < ikey {
+		low++
+	}
+	if low < len(array) && array[low] == ikey {
+		return low
+	}
+	return -1
 }
 
 // searchResult provides information about a search request.

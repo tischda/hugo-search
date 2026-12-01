@@ -60,6 +60,7 @@ func Parse(r *parse.Input, o Options) (*AST, error) {
 			}
 			ast.BlockStmt.List = append(ast.BlockStmt.List, p.parseStmt(true))
 		}
+		p.exitScope(nil)
 	} else {
 		// catch shebang in first line
 		var shebang []byte
@@ -198,6 +199,7 @@ func (p *Parser) parseModule() (module BlockStmt) {
 				module.List = append(p.comments, module.List...)
 				p.comments = p.comments[:0]
 			}
+			p.exitScope(nil)
 			return
 		case ImportToken:
 			p.next()
@@ -214,13 +216,16 @@ func (p *Parser) parseModule() (module BlockStmt) {
 			} else if p.tt == DotToken {
 				p.next()
 				if !p.consume("import.meta expression", MetaToken) {
-					return module
+					return
 				}
 				left := &ImportMetaExpr{}
 				p.exprLevel++
 				expr := p.parseExpressionSuffix(left, OpExpr, OpMember)
 				p.exprLevel--
 				module.List = append(module.List, &ExprStmt{expr})
+				if !p.prevLT && p.tt == SemicolonToken {
+					p.next()
+				}
 			} else {
 				importStmt := p.parseImportStmt()
 				module.List = append(module.List, &importStmt)
@@ -641,11 +646,20 @@ func (p *Parser) parseStmt(allowDeclaration bool) (stmt IStmt) {
 			}
 		}
 	}
-	if !p.prevLT && p.tt == SemicolonToken {
+	if p.tt == SemicolonToken && (!p.prevLT || endsWithSemicolon(stmt)) {
 		p.next()
 	}
 	p.stmtLevel--
 	return
+}
+
+// endsWithSemicolon returns true for statements that are terminated by a semicolon. ASI only inserts a semicolon when the next token is not allowed, so a semicolon after a line terminator still ends these statements and is not an empty statement.
+func endsWithSemicolon(stmt IStmt) bool {
+	switch stmt.(type) {
+	case *ExprStmt, *VarDecl, *DoWhileStmt, *BranchStmt, *ReturnStmt, *ThrowStmt, *DebuggerStmt, *DirectivePrologueStmt:
+		return true
+	}
+	return false
 }
 
 func (p *Parser) parseStmtList(in string) (list []IStmt) {
@@ -758,10 +772,49 @@ func (p *Parser) parseImportStmt() (importStmt ImportStmt) {
 		importStmt.Module = p.data
 		p.next()
 	}
+	if p.tt == WithToken {
+		if importStmt.Attributes = p.parseWithClause("import statement"); importStmt.Attributes == nil {
+			return
+		}
+	}
 	if p.tt == SemicolonToken {
 		p.next()
 	}
 	return
+}
+
+// parseWithClause parses the import attributes of an import or export statement, it returns nil on error
+func (p *Parser) parseWithClause(in string) []ImportAttribute {
+	// assume we're at with
+	p.next()
+	if !p.consume(in, OpenBraceToken) {
+		return nil
+	}
+	attrs := []ImportAttribute{}
+	for p.tt != CloseBraceToken {
+		if !IsIdentifierName(p.tt) && p.tt != StringToken {
+			p.fail(in, IdentifierToken, StringToken, CloseBraceToken)
+			return nil
+		}
+		key := p.data
+		p.next()
+		if !p.consume(in, ColonToken) {
+			return nil
+		} else if p.tt != StringToken {
+			p.fail(in, StringToken)
+			return nil
+		}
+		attrs = append(attrs, ImportAttribute{key, p.data})
+		p.next()
+		if p.tt == CommaToken {
+			p.next()
+		} else if p.tt != CloseBraceToken {
+			p.fail(in, CommaToken, CloseBraceToken)
+			return nil
+		}
+	}
+	p.next()
+	return attrs
 }
 
 func (p *Parser) parseExportStmt() (exportStmt ExportStmt) {
@@ -824,6 +877,11 @@ func (p *Parser) parseExportStmt() (exportStmt ExportStmt) {
 			}
 			exportStmt.Module = p.data
 			p.next()
+			if p.tt == WithToken {
+				if exportStmt.Attributes = p.parseWithClause("export statement"); exportStmt.Attributes == nil {
+					return
+				}
+			}
 		}
 	} else if p.tt == VarToken || p.tt == ConstToken || p.tt == LetToken {
 		tt := p.tt
@@ -1422,6 +1480,7 @@ func (p *Parser) parseObjectLiteral() (object ObjectExpr) {
 				parent := p.enterScope(&method.Body.Scope, true)
 				prevAwait, prevYield, prevRetrn := p.await, p.yield, p.retrn
 				p.await, p.yield, p.retrn = method.Async, method.Generator, true
+				p.assumeArrowFunc = false
 
 				method.Params = p.parseFuncParams("method definition")
 				method.Body.List = p.parseStmtList("method definition")
@@ -1429,7 +1488,6 @@ func (p *Parser) parseObjectLiteral() (object ObjectExpr) {
 				p.await, p.yield, p.retrn = prevAwait, prevYield, prevRetrn
 				p.exitScope(parent)
 				property.Value = &method
-				p.assumeArrowFunc = false
 			} else if p.tt == ColonToken {
 				// PropertyName : AssignmentExpression
 				p.next()
@@ -1556,8 +1614,24 @@ func (p *Parser) parseIdentifierArrowFunc(v *Var) (arrowFunc *ArrowFunc) {
 	} else {
 		// if v.Uses==1 it must be undeclared and be the last added
 		p.scope.Parent.Undeclared = p.scope.Parent.Undeclared[:len(p.scope.Parent.Undeclared)-1]
+		if p.scope.Parent.VarIndices != nil {
+			index := -len(p.scope.Parent.Undeclared) - 1
+			for name, indices := range p.scope.Parent.VarIndices {
+				var updated bool
+				for i := 0; i < len(indices); i++ {
+					if indices[i] == index {
+						indices = append(indices[:i], indices[i+1:]...)
+						updated = true
+						i--
+					}
+				}
+				if updated {
+					p.scope.Parent.VarIndices[name] = indices
+				}
+			}
+		}
 		v.Decl = ArgumentDecl
-		p.scope.Declared = append(p.scope.Declared, v)
+		p.scope.addDeclared(v)
 	}
 
 	arrowFunc.Params.List = []BindingElement{{v, nil}}
@@ -1875,6 +1949,7 @@ func (p *Parser) parseExpression(prec OpPrec) IExpr {
 	return suffix
 }
 
+// parseExpressionSuffix parses an expression recursively by their suffixes. prec is the precedence level (or higher) that is allowed (we may return earlier when an operator has a lower precedence), while precLeft is the precedence level of the preceding (left side) of the expression at this point (may be an error if it is lower than allowed). For example: when we encounter || we parse LogicalOR: LogicalOR || LogicalAND, if prec is higher than LogicalOR we return the expression and parse || and the rest higher up, if precLeft is lower than LogicalOR (the part before ||), this is invalid syntax.
 func (p *Parser) parseExpressionSuffix(left IExpr, prec, precLeft OpPrec) IExpr {
 	for i := 0; ; i++ {
 		if 1000 < p.exprLevel+i {
@@ -1891,7 +1966,11 @@ func (p *Parser) parseExpressionSuffix(left IExpr, prec, precLeft OpPrec) IExpr 
 				return nil
 			}
 			p.next()
+			// the right-hand side is never a binding, even when the left-hand side is a binding pattern with an initializer in arrow function parameters
+			prevAssumeArrowFunc := p.assumeArrowFunc
+			p.assumeArrowFunc = false
 			left = &BinaryExpr{tt, left, p.parseExpression(OpAssign)}
+			p.assumeArrowFunc = prevAssumeArrowFunc && tt == EqToken
 			precLeft = OpAssign
 		case LtToken, LtEqToken, GtToken, GtEqToken, InToken, InstanceofToken:
 			if OpCompare < prec || !p.in && tt == InToken {
@@ -1947,115 +2026,99 @@ func (p *Parser) parseExpressionSuffix(left IExpr, prec, precLeft OpPrec) IExpr 
 			precLeft = OpCoalesce
 		case DotToken:
 			// OpMember < prec does never happen
-			if precLeft < OpCall {
+			if precLeft < OpLHS {
 				p.fail("expression")
 				return nil
+			} else if OpMember < precLeft {
+				precLeft = OpMember
 			}
 			p.next()
 			if !IsIdentifierName(p.tt) && p.tt != PrivateIdentifierToken {
 				p.fail("dot expression", IdentifierToken)
 				return nil
 			}
-			exprPrec := OpMember
-			if precLeft < OpMember {
-				exprPrec = OpCall
-			}
 			if p.tt == PrivateIdentifierToken {
-				left = &DotExpr{left, p.scope.Use(p.data), exprPrec, false}
+				left = &DotExpr{left, p.scope.Use(p.data), precLeft, false}
 			} else {
-				left = &DotExpr{left, LiteralExpr{IdentifierToken, p.data}, exprPrec, false}
+				left = &DotExpr{left, LiteralExpr{IdentifierToken, p.data}, precLeft, false}
 			}
 			p.next()
-			if precLeft < OpMember {
-				precLeft = OpCall
-			} else {
-				precLeft = OpMember
-			}
 		case OpenBracketToken:
 			// OpMember < prec does never happen
-			if precLeft < OpCall {
+			if precLeft < OpLHS {
 				p.fail("expression")
 				return nil
+			} else if OpMember < precLeft {
+				precLeft = OpMember
 			}
 			p.next()
-			exprPrec := OpMember
-			if precLeft < OpMember {
-				exprPrec = OpCall
-			}
 			prevIn := p.in
 			p.in = true
-			left = &IndexExpr{left, p.parseExpression(OpExpr), exprPrec, false}
+			left = &IndexExpr{left, p.parseExpression(OpExpr), precLeft, false}
 			p.in = prevIn
 			if !p.consume("index expression", CloseBracketToken) {
 				return nil
 			}
-			if precLeft < OpMember {
-				precLeft = OpCall
-			} else {
-				precLeft = OpMember
-			}
 		case OpenParenToken:
 			if OpCall < prec {
 				return left
-			} else if precLeft < OpCall {
+			} else if precLeft < OpLHS {
 				p.fail("expression")
 				return nil
+			} else if OpCall < precLeft {
+				precLeft = OpCall
 			}
 			prevIn := p.in
 			p.in = true
-			left = &CallExpr{left, p.parseArguments(), false}
-			precLeft = OpCall
+			left = &CallExpr{left, p.parseArguments(), precLeft, false}
 			p.in = prevIn
 		case TemplateToken, TemplateStartToken:
 			// OpMember < prec does never happen
-			if precLeft < OpCall {
+			if precLeft < OpLHS {
 				p.fail("expression")
 				return nil
+			} else if OpMember < precLeft {
+				precLeft = OpMember
 			}
 			prevIn := p.in
 			p.in = true
 			template := p.parseTemplateLiteral(precLeft)
 			template.Tag = left
 			left = &template
-			if precLeft < OpMember {
-				precLeft = OpCall
-			} else {
-				precLeft = OpMember
-			}
 			p.in = prevIn
 		case OptChainToken:
-			if OpCall < prec {
+			if OpOpt < prec {
 				return left
-			} else if precLeft < OpCall {
+			} else if precLeft < OpLHS {
 				p.fail("expression")
 				return nil
 			}
 			p.next()
 			if p.tt == OpenParenToken {
-				left = &CallExpr{left, p.parseArguments(), true}
+				left = &CallExpr{left, p.parseArguments(), OpOpt, true}
 			} else if p.tt == OpenBracketToken {
 				p.next()
-				left = &IndexExpr{left, p.parseExpression(OpExpr), OpCall, true}
+				left = &IndexExpr{left, p.parseExpression(OpExpr), OpOpt, true}
 				if !p.consume("optional chaining expression", CloseBracketToken) {
 					return nil
 				}
 			} else if p.tt == TemplateToken || p.tt == TemplateStartToken {
 				template := p.parseTemplateLiteral(precLeft)
-				template.Prec = OpCall
+				template.Prec = OpOpt
 				template.Tag = left
 				template.Optional = true
 				left = &template
 			} else if IsIdentifierName(p.tt) {
-				left = &DotExpr{left, LiteralExpr{IdentifierToken, p.data}, OpCall, true}
+				left = &DotExpr{left, LiteralExpr{IdentifierToken, p.data}, OpOpt, true}
 				p.next()
 			} else if p.tt == PrivateIdentifierToken {
-				left = &DotExpr{left, LiteralExpr{p.tt, p.data}, OpCall, true}
+				left = &DotExpr{left, p.scope.Use(p.data), OpOpt, true}
 				p.next()
 			} else {
 				p.fail("optional chaining expression", IdentifierToken, OpenParenToken, OpenBracketToken, TemplateToken)
 				return nil
 			}
-			precLeft = OpCall
+			precLeft = OpOpt
 		case IncrToken:
 			if p.prevLT || OpUpdate < prec {
 				return left
@@ -2311,7 +2374,7 @@ func (p *Parser) parseParenthesizedExpression(prec OpPrec, async []byte) IExpr {
 		if isAsync {
 			// call expression
 			left = p.scope.Use(async)
-			left = &CallExpr{left, args, false}
+			left = &CallExpr{left, args, OpCall, false}
 			precLeft = OpCall
 		} else {
 			// parenthesized expression

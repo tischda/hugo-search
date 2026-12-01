@@ -32,7 +32,6 @@ Once the FST is ready, you can use the Contains() method to see if a keys is
 in the FST.  You can use the Get() method to see if a key is in the FST and
 retrieve it's associated value.  And, you can use the Iterator method to
 enumerate key/value pairs within a specified range.
-
 */
 package vellum
 
@@ -53,6 +52,10 @@ var ErrIteratorDone = errors.New("iterator-done")
 
 // BuilderOpts is a structure to let advanced users customize the behavior
 // of the builder and some aspects of the generated FST.
+//
+// RegistryTableSize 0 turns off suffix sharing: the FST is still valid and
+// readable by every reader, just not minimal. This trades a few percent of
+// size for a much faster build.
 type BuilderOpts struct {
 	Encoder           int
 	RegistryTableSize int

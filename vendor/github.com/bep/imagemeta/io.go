@@ -4,12 +4,77 @@
 package imagemeta
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
 	"sync"
 )
+
+type bufferedReadSeeker struct {
+	rs  io.ReadSeeker
+	br  *bufio.Reader
+	pos int64
+}
+
+var bufferedReadSeekerPool = &sync.Pool{
+	New: func() any {
+		return &bufferedReadSeeker{br: bufio.NewReaderSize(nil, 4096)}
+	},
+}
+
+func getBufferedReadSeeker(rs io.ReadSeeker) *bufferedReadSeeker {
+	b := bufferedReadSeekerPool.Get().(*bufferedReadSeeker)
+	b.rs = rs
+	b.br.Reset(rs)
+	b.pos, _ = rs.Seek(0, io.SeekCurrent)
+	return b
+}
+
+func putBufferedReadSeeker(b *bufferedReadSeeker) {
+	b.rs = nil
+	b.br.Reset(nil)
+	bufferedReadSeekerPool.Put(b)
+}
+
+func (b *bufferedReadSeeker) Read(p []byte) (int, error) {
+	n, err := b.br.Read(p)
+	b.pos += int64(n)
+	return n, err
+}
+
+// Seek discards from the buffer when possible, avoiding a reset of the buffer
+// when e.g. skipping many small chunks.
+func (b *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	target := offset
+	switch whence {
+	case io.SeekCurrent:
+		target += b.pos
+	case io.SeekEnd:
+		n, err := b.rs.Seek(offset, whence)
+		if err != nil {
+			return n, err
+		}
+		b.br.Reset(b.rs)
+		b.pos = n
+		return n, nil
+	}
+
+	if d := target - b.pos; d >= 0 && d <= int64(b.br.Buffered()) {
+		b.br.Discard(int(d))
+		b.pos = target
+		return target, nil
+	}
+
+	n, err := b.rs.Seek(target, io.SeekStart)
+	if err != nil {
+		return n, err
+	}
+	b.br.Reset(b.rs)
+	b.pos = n
+	return n, nil
+}
 
 type bytesAndReader struct {
 	b []byte
@@ -39,6 +104,19 @@ func putBytesAndReader(br *bytesAndReader) {
 	bytesAndReaderPool.Put(br)
 }
 
+func (br *bytesAndReader) Read(p []byte) (int, error) {
+	return br.r.Read(p)
+}
+
+func (br *bytesAndReader) Seek(offset int64, whence int) (int64, error) {
+	return br.r.Seek(offset, whence)
+}
+
+func (br *bytesAndReader) Close() error {
+	putBytesAndReader(br)
+	return nil
+}
+
 var errShortRead = errors.New("short read")
 
 func newStreamReader(r io.Reader, byteOrder binary.ByteOrder) *streamReader {
@@ -46,12 +124,6 @@ func newStreamReader(r io.Reader, byteOrder binary.ByteOrder) *streamReader {
 		r:         r.(io.ReadSeeker),
 		byteOrder: byteOrder,
 	}
-}
-
-type closerFunc func() error
-
-func (f closerFunc) Close() error {
-	return f()
 }
 
 type decoder interface {
@@ -79,10 +151,6 @@ type streamReader struct {
 	readerOffset int64
 }
 
-var noopCloser closerFunc = func() error {
-	return nil
-}
-
 func (e *streamReader) otherByteOrder() binary.ByteOrder {
 	if e.byteOrder == binary.BigEndian {
 		return binary.LittleEndian
@@ -99,41 +167,20 @@ func (e *streamReader) bufferedReader(length int64) (readerCloser, error) {
 	if length > maxBufSize {
 		return nil, newInvalidFormatErrorf("length %d exceeds max %d", length, maxBufSize)
 	}
-	if length == 0 {
-		return struct {
-			io.ReadSeeker
-			io.Closer
-		}{
-			bytes.NewReader(nil),
-			noopCloser,
-		}, nil
-	}
-
 	if length < 0 {
 		return nil, newInvalidFormatErrorf("negative length")
 	}
 
 	br := getBytesAndReader(int(length))
 
-	_, err := io.ReadFull(e.r, br.b)
-	if err != nil {
-		return nil, err
-	}
-
-	var closer closerFunc = func() error {
+	if _, err := io.ReadFull(e.r, br.b); err != nil {
 		putBytesAndReader(br)
-		return nil
+		return nil, err
 	}
 
 	br.r.Reset(br.b)
 
-	return struct {
-		io.ReadSeeker
-		io.Closer
-	}{
-		br.r,
-		closer,
-	}, nil
+	return br, nil
 }
 
 func (e *streamReader) allocateBuf(length int) {
@@ -250,6 +297,12 @@ func (e *streamReader) readNFromRIntoBuf(n int, r io.Reader) {
 }
 
 func (e *streamReader) readNFromRIntoBufE(n int, r io.Reader) error {
+	if n < 0 {
+		return newInvalidFormatErrorf("negative length %d", n)
+	}
+	if n > maxBufSize {
+		return newInvalidFormatErrorf("length %d exceeds max %d", n, maxBufSize)
+	}
 	e.allocateBuf(n)
 	n2, err := io.ReadFull(r, e.buf[:n])
 	if err != nil {

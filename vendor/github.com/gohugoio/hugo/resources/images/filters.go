@@ -18,21 +18,29 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"time"
 
+	"github.com/gohugoio/hugo/common/hmaps"
 	"github.com/gohugoio/hugo/common/hugio"
-	"github.com/gohugoio/hugo/common/maps"
 	"github.com/gohugoio/hugo/resources/resource"
 	"github.com/makeworld-the-better-one/dither/v2"
 	"github.com/mitchellh/mapstructure"
 
-	"github.com/disintegration/gift"
+	"github.com/gohugoio/gift"
 	"github.com/spf13/cast"
 )
 
 // Increment for re-generation of images using these filters.
 const filterAPIVersion = 0
 
-type Filters struct{}
+type Filters struct {
+	loc *time.Location
+}
+
+// NewFilters returns a new Filters with the given default time location.
+func NewFilters(loc *time.Location) *Filters {
+	return &Filters{loc: loc}
+}
 
 // Process creates a filter that processes an image using the given specification.
 func (*Filters) Process(spec any) gift.Filter {
@@ -43,6 +51,13 @@ func (*Filters) Process(spec any) gift.Filter {
 			spec: specs,
 		},
 	}
+}
+
+// Meta creates a filter that writes metadata to the processed image as EXIF and XMP.
+// The supported fields are copyright, creator, title, description, date, lat and long.
+// When used multiple times in a filter chain, the non-empty values are merged, the last one wins.
+func (f *Filters) Meta(m any) gift.Filter {
+	return newMetaFilter(m, f.loc)
 }
 
 // Overlay creates a filter that overlays src at position x y.
@@ -62,11 +77,18 @@ func (*Filters) Mask(mask ImageSource) gift.Filter {
 }
 
 // Opacity creates a filter that changes the opacity of an image.
-// The opacity parameter must be in range (0, 1).
+// The opacity parameter must be in range [0, 1].
 func (*Filters) Opacity(opacity any) gift.Filter {
+	o, err := cast.ToFloat32E(opacity)
+	if err != nil {
+		panic(fmt.Sprintf("invalid opacity: %s", err))
+	}
+	if o < 0 || o > 1 {
+		panic("opacity must be in the range [0, 1]")
+	}
 	return filter{
 		Options: newFilterOpts(opacity),
-		Filter:  opacityFilter{opacity: cast.ToFloat32(opacity)},
+		Filter:  opacityFilter{opacity: o},
 	}
 }
 
@@ -83,13 +105,13 @@ func (*Filters) Text(text string, options ...any) gift.Filter {
 		linespacing: 2,
 	}
 
-	var opt maps.Params
+	var opt hmaps.Params
 	if len(options) > 0 {
-		opt = maps.MustToParamsAndPrepare(options[0])
+		opt = hmaps.MustToParamsAndPrepare(options[0])
 		for option, v := range opt {
 			switch option {
 			case "color":
-				if color, ok, _ := toColorGo(v); ok {
+				if color, ok, _ := ToColorGo(v); ok {
 					tf.color = color
 				}
 			case "size":
@@ -155,7 +177,7 @@ func (*Filters) Padding(args ...any) gift.Filter {
 
 	_args := args // preserve original args for most stable hash
 
-	if vcs, ok, err := toColorGo(args[len(args)-1]); ok || err != nil {
+	if vcs, ok, err := ToColorGo(args[len(args)-1]); ok || err != nil {
 		if err != nil {
 			panic("invalid canvas color: specify RGB or RGBA using hex notation")
 		}
@@ -230,7 +252,7 @@ func (*Filters) Dither(options ...any) gift.Filter {
 
 	var palette []color.Color
 	for _, c := range ditherOptions.Colors {
-		cc, ok, err := toColorGo(c)
+		cc, ok, err := ToColorGo(c)
 		if !ok || err != nil {
 			panic(fmt.Sprintf("%q is an invalid color: specify RGB or RGBA using hexadecimal notation", c))
 		}

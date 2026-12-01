@@ -41,7 +41,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"math/bits"
+	"slices"
 )
 
 // runContainer16 does run-length encoding of sets of
@@ -64,9 +65,12 @@ var (
 	ErrRunNonSorted       = errors.New("runs were not sorted")
 	ErrRunIntervalEqual   = errors.New("intervals were equal")
 	ErrRunIntervalOverlap = errors.New("intervals overlapped or were continguous")
-	ErrRunIntervalSize    = errors.New("too many intervals relative to data")
-	MaxNumIntervals       = 2048
-	MaxIntervalsSum       = 2048
+	// Deprecated: validate no longer requires a run container to be the smallest
+	// encoding of its values, so this error is not returned.
+	ErrRunIntervalSize       = errors.New("too many intervals relative to data")
+	ErrRunIntervalOutOfRange = errors.New("interval extends past the end of the container")
+	MaxNumIntervals          = 2048
+	MaxIntervalsSum          = 2048
 )
 
 func newInterval16Range(start, last uint16) interval16 {
@@ -112,18 +116,6 @@ func (rc *runContainer16) String() string {
 	is := ivalString16(rc.iv)
 	return `runContainer16{` + is + `}`
 }
-
-// uint16Slice is a sort.Sort convenience method
-type uint16Slice []uint16
-
-// Len returns the length of p.
-func (p uint16Slice) Len() int { return len(p) }
-
-// Less returns p[i] < p[j]
-func (p uint16Slice) Less(i, j int) bool { return p[i] < p[j] }
-
-// Swap swaps elements i and j.
-func (p uint16Slice) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 
 // addHelper helps build a runContainer16.
 type addHelper16 struct {
@@ -183,7 +175,7 @@ func newRunContainer16FromVals(alreadySorted bool, vals ...uint16) *runContainer
 	ah := addHelper16{rc: rc}
 
 	if !alreadySorted {
-		sort.Sort(uint16Slice(vals))
+		slices.Sort(vals)
 	}
 	n := len(vals)
 	var cur, prev uint16
@@ -211,8 +203,13 @@ func newRunContainer16FromVals(alreadySorted bool, vals ...uint16) *runContainer
 // somewhat efficiently. For reference, see the Java
 // https://github.com/RoaringBitmap/RoaringBitmap/blob/master/src/main/java/org/roaringbitmap/RunContainer.java#L145-L192
 func newRunContainer16FromBitmapContainer(bc *bitmapContainer) *runContainer16 {
+	return newRunContainer16FromBitmapContainerRuns(bc, bc.numberOfRuns())
+}
+
+// newRunContainer16FromBitmapContainerRuns is newRunContainer16FromBitmapContainer
+// for callers which already know nbrRuns == bc.numberOfRuns().
+func newRunContainer16FromBitmapContainerRuns(bc *bitmapContainer, nbrRuns int) *runContainer16 {
 	rc := &runContainer16{}
-	nbrRuns := bc.numberOfRuns()
 	if nbrRuns == 0 {
 		return rc
 	}
@@ -232,7 +229,7 @@ func newRunContainer16FromBitmapContainer(bc *bitmapContainer) *runContainer16 {
 			// wrap up, no more runs
 			return rc
 		}
-		localRunStart := countTrailingZeros(curWord)
+		localRunStart := bits.TrailingZeros64(curWord)
 		runStart := localRunStart + 64*longCtr
 		// stuff 1s into number's LSBs
 		curWordWith1s := curWord | (curWord - 1)
@@ -251,7 +248,7 @@ func newRunContainer16FromBitmapContainer(bc *bitmapContainer) *runContainer16 {
 			rc.iv[runCount].length = uint16(runEnd) - uint16(runStart) - 1
 			return rc
 		}
-		localRunEnd := countTrailingZeros(^curWordWith1s)
+		localRunEnd := bits.TrailingZeros64(^curWordWith1s)
 		runEnd = localRunEnd + longCtr*64
 		rc.iv[runCount].start = uint16(runStart)
 		rc.iv[runCount].length = uint16(runEnd) - 1 - uint16(runStart)
@@ -289,6 +286,30 @@ func newRunContainer16FromArray(arr *arrayContainer) *runContainer16 {
 		ah.storeIval(ah.runstart, ah.runlen)
 	}
 	rc.iv = ah.m
+	return rc
+}
+
+// newRunContainer16FromArrayRuns is a faster newRunContainer16FromArray
+// for arrays known to be sorted and deduplicated, with numRuns == arr.numberOfRuns().
+func newRunContainer16FromArrayRuns(arr *arrayContainer, numRuns int) *runContainer16 {
+	rc := &runContainer16{}
+	if numRuns == 0 {
+		return rc
+	}
+	rc.iv = make([]interval16, numRuns)
+
+	k := 0
+	start := arr.content[0]
+	prev := start
+	for _, cur := range arr.content[1:] {
+		if cur != prev+1 {
+			rc.iv[k] = interval16{start: start, length: prev - start}
+			k++
+			start = cur
+		}
+		prev = cur
+	}
+	rc.iv[k] = interval16{start: start, length: prev - start}
 	return rc
 }
 
@@ -386,8 +407,8 @@ func (rc *runContainer16) union(b *runContainer16) *runContainer16 {
 
 	var m []interval16
 
-	alim := int(len(rc.iv))
-	blim := int(len(b.iv))
+	alim := len(rc.iv)
+	blim := len(b.iv)
 
 	var na int // next from a
 	var nb int // next from b
@@ -428,12 +449,15 @@ func (rc *runContainer16) union(b *runContainer16) *runContainer16 {
 		} else {
 			// !mergedUsed
 			if !canMerge16(cura, curb) {
+				// copy every run that ends before the other side's next run
 				if cura.start < curb.start {
-					m = append(m, cura)
-					na++
+					next := rc.indexOfIntervalAtOrAfter(int(curb.start)-1, na+1)
+					m = append(m, rc.iv[na:next]...)
+					na = next
 				} else {
-					m = append(m, curb)
-					nb++
+					next := b.indexOfIntervalAtOrAfter(int(cura.start)-1, nb+1)
+					m = append(m, b.iv[nb:next]...)
+					nb = next
 				}
 			} else {
 				merged = mergeInterval16s(cura, curb)
@@ -497,8 +521,8 @@ func (rc *runContainer16) unionCardinality(b *runContainer16) uint {
 	// call it rc for consistency with the rest of the methods.
 	answer := uint(0)
 
-	alim := int(len(rc.iv))
-	blim := int(len(b.iv))
+	alim := len(rc.iv)
+	blim := len(b.iv)
 
 	var na int // next from a
 	var nb int // next from b
@@ -606,6 +630,11 @@ func (rc *runContainer16) unionCardinality(b *runContainer16) uint {
 
 // indexOfIntervalAtOrAfter is a helper for union.
 func (rc *runContainer16) indexOfIntervalAtOrAfter(key int, startIndex int) int {
+	// union only asks for keys past rc.iv[startIndex-1], so a key at or
+	// before the end of rc.iv[startIndex] needs no search.
+	if startIndex < len(rc.iv) && int(rc.iv[startIndex].last()) >= key {
+		return startIndex
+	}
 	w, already, _ := rc.searchRange(key, startIndex, 0)
 	if already {
 		return w
@@ -617,8 +646,8 @@ func (rc *runContainer16) indexOfIntervalAtOrAfter(key int, startIndex int) int 
 // intersection of rc (also known as 'a')  and b.
 func (rc *runContainer16) intersect(b *runContainer16) *runContainer16 {
 	a := rc
-	numa := int(len(a.iv))
-	numb := int(len(b.iv))
+	numa := len(a.iv)
+	numb := len(b.iv)
 	res := &runContainer16{}
 	if numa == 0 || numb == 0 {
 		return res
@@ -719,8 +748,8 @@ func (rc *runContainer16) intersectCardinality(b *runContainer16) int {
 	answer := int(0)
 
 	a := rc
-	numa := int(len(a.iv))
-	numb := int(len(b.iv))
+	numa := len(a.iv)
+	numb := len(b.iv)
 	if numa == 0 || numb == 0 {
 		return 0
 	}
@@ -811,8 +840,24 @@ toploop:
 
 // get returns true iff key is in the container.
 func (rc *runContainer16) contains(key uint16) bool {
-	_, in, _ := rc.search(int(key))
-	return in
+	iv := rc.iv
+	n := len(iv)
+	if n == 0 {
+		return false
+	}
+	// Branchless search for the last interval whose start is <= key
+	// (or interval 0 if there is none). The mask is all ones when
+	// iv[base+half].start <= key and zero otherwise.
+	base := 0
+	for n > 1 {
+		half := n >> 1
+		mask := ^((int(key) - int(iv[base+half].start)) >> 63)
+		base += half & mask
+		n -= half
+	}
+	// If key < iv[base].start, the difference is negative and becomes
+	// a huge unsigned value, so the comparison fails as it should.
+	return uint(int(key)-int(iv[base].start)) <= uint(iv[base].length)
 }
 
 // numIntervals returns the count of intervals in the container.
@@ -847,7 +892,7 @@ func (rc *runContainer16) numIntervals() int {
 // The search space is from startIndex to endxIndex. If endxIndex is set to zero, then there
 // no upper bound.
 func (rc *runContainer16) searchRange(key int, startIndex int, endxIndex int) (whichInterval16 int, alreadyPresent bool, numCompares int) {
-	n := int(len(rc.iv))
+	n := len(rc.iv)
 	if n == 0 {
 		return -1, false, 0
 	}
@@ -1045,7 +1090,7 @@ func (rc *runContainer16) Add(k uint16) (wasNew bool) {
 	}
 	wasNew = true
 
-	n := int(len(rc.iv))
+	n := len(rc.iv)
 	if index == -1 {
 		// we may need to extend the first run
 		if n > 0 {
@@ -1139,8 +1184,8 @@ func (rc *runContainer16) iterate(cb func(x uint16) bool) bool {
 // returns true when there is at least one more value
 // available in the iteration sequence.
 func (ri *runIterator16) hasNext() bool {
-	return int(len(ri.rc.iv)) > ri.curIndex+1 ||
-		(int(len(ri.rc.iv)) == ri.curIndex+1 && ri.rc.iv[ri.curIndex].length >= ri.curPosInIndex)
+	return len(ri.rc.iv) > ri.curIndex+1 ||
+		(len(ri.rc.iv) == ri.curIndex+1 && ri.rc.iv[ri.curIndex].length >= ri.curPosInIndex)
 }
 
 // next returns the next value in the iteration sequence.
@@ -1169,7 +1214,7 @@ func (ri *runIterator16) advanceIfNeeded(minval uint16) {
 	}
 
 	// interval cannot be -1 because of minval > peekNext
-	interval, isPresent, _ := ri.rc.searchRange(int(minval), ri.curIndex, int(len(ri.rc.iv)))
+	interval, isPresent, _ := ri.rc.searchRange(int(minval), ri.curIndex, len(ri.rc.iv))
 
 	// if the minval is present, set the curPosIndex at the right position
 	if isPresent {
@@ -1193,7 +1238,7 @@ type runReverseIterator16 struct {
 
 // newRunReverseIterator16 returns a new empty run iterator.
 func (rc *runContainer16) newRunReverseIterator16() *runReverseIterator16 {
-	index := int(len(rc.iv)) - 1
+	index := len(rc.iv) - 1
 	pos := uint16(0)
 
 	if index >= 0 {
@@ -1254,8 +1299,17 @@ func (ri *runIterator16) nextMany(hs uint32, buf []uint32) int {
 
 			// allows BCE
 			buf2 := buf[n : n+moreVals]
-			for i := range buf2 {
-				buf2[i] = base + uint32(i)
+			i := 0
+			for ; i+3 < len(buf2); i += 4 {
+				buf2[i] = base
+				buf2[i+1] = base + 1
+				buf2[i+2] = base + 2
+				buf2[i+3] = base + 3
+				base += 4
+			}
+			for ; i < len(buf2); i++ {
+				buf2[i] = base
+				base++
 			}
 
 			// update values
@@ -1266,7 +1320,7 @@ func (ri *runIterator16) nextMany(hs uint32, buf []uint32) int {
 			ri.curPosInIndex = 0
 			ri.curIndex++
 
-			if ri.curIndex == int(len(ri.rc.iv)) {
+			if ri.curIndex == len(ri.rc.iv) {
 				break
 			}
 		} else {
@@ -1295,8 +1349,17 @@ func (ri *runIterator16) nextMany64(hs uint64, buf []uint64) int {
 
 			// allows BCE
 			buf2 := buf[n : n+moreVals]
-			for i := range buf2 {
-				buf2[i] = base + uint64(i)
+			i := 0
+			for ; i+3 < len(buf2); i += 4 {
+				buf2[i] = base
+				buf2[i+1] = base + 1
+				buf2[i+2] = base + 2
+				buf2[i+3] = base + 3
+				base += 4
+			}
+			for ; i < len(buf2); i++ {
+				buf2[i] = base
+				base++
 			}
 
 			// update values
@@ -1307,7 +1370,7 @@ func (ri *runIterator16) nextMany64(hs uint64, buf []uint64) int {
 			ri.curPosInIndex = 0
 			ri.curIndex++
 
-			if ri.curIndex == int(len(ri.rc.iv)) {
+			if ri.curIndex == len(ri.rc.iv) {
 				break
 			}
 		} else {
@@ -1411,12 +1474,15 @@ func intersectWithLeftover16(astart, alast, bstart, blast int) (isOverlap, isLef
 }
 
 func (rc *runContainer16) findNextIntervalThatIntersectsStartingFrom(startIndex int, key int) (index int, done bool) {
+	if startIndex+1 < len(rc.iv) && int(rc.iv[startIndex+1].start) > key {
+		return startIndex, false
+	}
 	w, _, _ := rc.searchRange(key, startIndex, 0)
 	// rc.search always returns w < len(rc.iv)
 	if w < startIndex {
 		// not found and comes before lower bound startIndex,
 		// so just use the lower bound.
-		if startIndex == int(len(rc.iv)) {
+		if startIndex == len(rc.iv) {
 			// also this bump up means that we are done
 			return startIndex, true
 		}
@@ -1542,7 +1608,7 @@ func (iv interval16) subtractInterval(del interval16) (left []interval16, delcou
 func (rc *runContainer16) isubtract(del interval16) {
 	origiv := make([]interval16, len(rc.iv))
 	copy(origiv, rc.iv)
-	n := int(len(rc.iv))
+	n := len(rc.iv)
 	if n == 0 {
 		return // already done.
 	}
@@ -1569,8 +1635,8 @@ func (rc *runContainer16) isubtract(del interval16) {
 		// would overwrite values in iv b/c res0 can have len 2. so
 		// write to origiv instead.
 		lost := 1 + ilast - istart
-		changeSize := int(len(res0)) - lost
-		newSize := int(len(rc.iv)) + changeSize
+		changeSize := len(res0) - lost
+		newSize := len(rc.iv) + changeSize
 
 		//	rc.iv = append(pre, caboose...)
 		//	return
@@ -1578,19 +1644,19 @@ func (rc *runContainer16) isubtract(del interval16) {
 		if ilast != istart {
 			res1, _ := rc.iv[ilast].subtractInterval(del)
 			res0 = append(res0, res1...)
-			changeSize = int(len(res0)) - lost
-			newSize = int(len(rc.iv)) + changeSize
+			changeSize = len(res0) - lost
+			newSize = len(rc.iv) + changeSize
 		}
 		switch {
 		case changeSize < 0:
 			// shrink
-			copy(rc.iv[istart+int(len(res0)):], rc.iv[ilast+1:])
-			copy(rc.iv[istart:istart+int(len(res0))], res0)
+			copy(rc.iv[istart+len(res0):], rc.iv[ilast+1:])
+			copy(rc.iv[istart:istart+len(res0)], res0)
 			rc.iv = rc.iv[:newSize]
 			return
 		case changeSize == 0:
 			// stay the same
-			copy(rc.iv[istart:istart+int(len(res0))], res0)
+			copy(rc.iv[istart:istart+len(res0)], res0)
 			return
 		default:
 			// changeSize > 0 is only possible when ilast == istart.
@@ -1647,7 +1713,7 @@ func (rc *runContainer16) isubtract(del interval16) {
 		// INVAR: ilast < n-1
 		lost := ilast - istart
 		changeSize := -lost
-		newSize := int(len(rc.iv)) + changeSize
+		newSize := len(rc.iv) + changeSize
 		if changeSize != 0 {
 			copy(rc.iv[ilast+1+changeSize:], rc.iv[ilast+1:])
 		}
@@ -1664,8 +1730,8 @@ func (rc *runContainer16) isubtract(del interval16) {
 			rc.iv[istart] = res0[0]
 		}
 		lost := 1 + (ilast - istart)
-		changeSize := int(len(res0)) - lost
-		newSize := int(len(rc.iv)) + changeSize
+		changeSize := len(res0) - lost
+		newSize := len(rc.iv) + changeSize
 		if changeSize != 0 {
 			copy(rc.iv[ilast+1+changeSize:], rc.iv[ilast+1:])
 		}
@@ -1676,8 +1742,8 @@ func (rc *runContainer16) isubtract(del interval16) {
 		// we can only shrink or stay the same size
 		res1, _ := rc.iv[ilast].subtractInterval(del)
 		lost := ilast - istart
-		changeSize := int(len(res1)) - lost
-		newSize := int(len(rc.iv)) + changeSize
+		changeSize := len(res1) - lost
+		newSize := len(rc.iv) + changeSize
 		if changeSize != 0 {
 			// move the tail first to make room for res1
 			copy(rc.iv[ilast+1+changeSize:], rc.iv[ilast+1:])
@@ -1839,7 +1905,7 @@ func (rc *runContainer16) and(a container) container {
 func (rc *runContainer16) andCardinality(a container) int {
 	switch c := a.(type) {
 	case *runContainer16:
-		return int(rc.intersectCardinality(c))
+		return rc.intersectCardinality(c)
 	case *arrayContainer:
 		return rc.andArrayCardinality(c)
 	case *bitmapContainer:
@@ -2260,14 +2326,51 @@ func (rc *runContainer16) ior(a container) container {
 	panic("unsupported container type")
 }
 
+// runInsertMaxRuns is the most runs inplaceUnion inserts one at a time. Each
+// insert shifts the runs after it, so past a few a merge is usually cheaper.
+const runInsertMaxRuns = 16
+
 func (rc *runContainer16) inplaceUnion(rc2 *runContainer16) container {
-	for _, p := range rc2.iv {
-		last := int(p.last())
-		for i := int(p.start); i <= last; i++ {
-			rc.Add(uint16(i))
+	if len(rc2.iv) <= runInsertMaxRuns {
+		for _, p := range rc2.iv {
+			rc.addInterval(p)
 		}
+	} else {
+		*rc = *rc.union(rc2)
 	}
 	return rc.toEfficientContainer()
+}
+
+// addInterval adds the values of iv in place, merging the runs it touches.
+func (rc *runContainer16) addInterval(iv interval16) {
+	start, last := int(iv.start), int(iv.last())
+	// runs i..j-1 overlap or touch iv
+	i, j := 0, len(rc.iv)
+	for i < j {
+		h := int(uint(i+j) >> 1)
+		if int(rc.iv[h].last())+1 < start {
+			i = h + 1
+		} else {
+			j = h
+		}
+	}
+	j = len(rc.iv)
+	for lo := i; lo < j; {
+		h := int(uint(lo+j) >> 1)
+		if int(rc.iv[h].start) <= last+1 {
+			lo = h + 1
+		} else {
+			j = h
+		}
+	}
+	if i == j {
+		rc.iv = slices.Insert(rc.iv, i, iv)
+		return
+	}
+	start = min(start, int(rc.iv[i].start))
+	last = max(last, int(rc.iv[j-1].last()))
+	rc.iv[i] = newInterval16Range(uint16(start), uint16(last))
+	rc.iv = append(rc.iv[:i+1], rc.iv[j:]...)
 }
 
 // Such code should not be used as it will not preserve the container invariants:
@@ -2428,6 +2531,30 @@ func (rc *runContainer16) xor(a container) container {
 	panic("unsupported container type")
 }
 
+func (rc *runContainer16) ixor(a container) container {
+	switch c := a.(type) {
+	case *arrayContainer:
+		return rc.ixorArray(c)
+	case *bitmapContainer:
+		return rc.ixorBitmap(c)
+	case *runContainer16:
+		return rc.ixorRunContainer16(c)
+	}
+	panic("unsupported container type")
+}
+
+func (rc *runContainer16) ixorArray(value2 *arrayContainer) container {
+	return rc.toBitmapContainer().ixor(value2)
+}
+
+func (rc *runContainer16) ixorBitmap(value2 *bitmapContainer) container {
+	return value2.ixor(rc)
+}
+
+func (rc *runContainer16) ixorRunContainer16(value2 *runContainer16) container {
+	return rc.toBitmapContainer().ixor(value2.toBitmapContainer())
+}
+
 func (rc *runContainer16) iandNot(a container) container {
 	switch c := a.(type) {
 	case *arrayContainer:
@@ -2454,7 +2581,7 @@ func (rc *runContainer16) inot(firstOfRange, endx int) container {
 }
 
 func (rc *runContainer16) rank(x uint16) int {
-	n := int(len(rc.iv))
+	n := len(rc.iv)
 	xx := int(x)
 	w, already, _ := rc.search(xx)
 	if w < 0 {
@@ -2468,13 +2595,107 @@ func (rc *runContainer16) rank(x uint16) int {
 		for i := int(0); i <= w; i++ {
 			rnk += rc.iv[i].runlen()
 		}
-		return int(rnk)
+		return rnk
 	}
 	for i := int(0); i < w; i++ {
 		rnk += rc.iv[i].runlen()
 	}
 	rnk += int(x-rc.iv[w].start) + 1
-	return int(rnk)
+	return rnk
+}
+
+// getCardinalityInRange returns the number of values in the half-open range [start, end).
+func (rc *runContainer16) getCardinalityInRange(start, end uint) int {
+	if start >= end || len(rc.iv) == 0 {
+		return 0
+	}
+	// end is exclusive, so the last included value is end-1.
+	last := end - 1
+
+	// Find the interval containing or just before 'start'.
+	wStart, startInside, _ := rc.search(int(start))
+	// Find the interval containing or just before 'last'.
+	wEnd, endInside, _ := rc.search(int(last))
+
+	if wStart < 0 && wEnd < 0 {
+		// Both are before the first interval → nothing in range.
+		return 0
+	}
+
+	// Determine the effective first interval index to start counting from.
+	firstIdx := wStart
+	if !startInside {
+		// start falls between intervals or before the first; next interval is wStart+1.
+		firstIdx = wStart + 1
+	}
+	// Determine the effective last interval index.
+	lastIdx := wEnd
+	if !endInside && wEnd >= 0 {
+		// last falls between intervals; the last fully-before interval is wEnd,
+		// but its values are all < start of next, and we need values <= last.
+		// All of wEnd's values are < start (if wEnd < firstIdx), we handle below.
+		lastIdx = wEnd
+	}
+
+	if firstIdx >= len(rc.iv) {
+		return 0
+	}
+	if lastIdx < 0 || lastIdx < firstIdx {
+		return 0
+	}
+
+	// If start and end land in the same interval (or there's only one relevant).
+	if firstIdx == lastIdx && firstIdx >= 0 {
+		ivStart := uint(rc.iv[firstIdx].start)
+		ivEnd := uint(rc.iv[firstIdx].last())
+		// Clamp
+		lo := start
+		if ivStart > lo {
+			lo = ivStart
+		}
+		hi := last
+		if ivEnd < hi {
+			hi = ivEnd
+		}
+		if lo > hi {
+			return 0
+		}
+		return int(hi-lo) + 1
+	}
+
+	result := 0
+
+	// Handle the first interval (may be partial if start > iv[firstIdx].start).
+	if startInside && firstIdx == wStart {
+		// start is inside this interval; count from start to end of interval.
+		result += int(uint(rc.iv[firstIdx].last())-start) + 1
+	} else if firstIdx < len(rc.iv) {
+		// start is before this interval; count the full interval.
+		result += rc.iv[firstIdx].runlen()
+	}
+
+	// Sum full intervals strictly between firstIdx and lastIdx.
+	for i := firstIdx + 1; i < lastIdx; i++ {
+		result += rc.iv[i].runlen()
+	}
+
+	// Handle the last interval (may be partial if last < iv[lastIdx].last()).
+	if lastIdx > firstIdx && lastIdx < len(rc.iv) {
+		if endInside {
+			// last is inside this interval; count from start of interval to last.
+			result += int(last-uint(rc.iv[lastIdx].start)) + 1
+		} else {
+			// last is beyond this interval; count the full interval.
+			// But wait — if !endInside, then last < iv[lastIdx].start,
+			// which means lastIdx's values are all > last. Don't count it.
+			// Actually, wEnd == lastIdx means iv[lastIdx].start <= last (from search semantics).
+			// If !endInside and wEnd == lastIdx, last is between iv[lastIdx].last() and iv[lastIdx+1].start.
+			// That means last >= iv[lastIdx].last()+1, so we can count the full interval.
+			result += rc.iv[lastIdx].runlen()
+		}
+	}
+
+	return result
 }
 
 func (rc *runContainer16) selectInt(x uint16) int {
@@ -2482,7 +2703,7 @@ func (rc *runContainer16) selectInt(x uint16) int {
 	for k := range rc.iv {
 		nextOffset := offset + rc.iv[k].runlen()
 		if nextOffset > int(x) {
-			return int(int(rc.iv[k].start) + (int(x) - offset))
+			return int(rc.iv[k].start) + (int(x) - offset)
 		}
 		offset = nextOffset
 	}
@@ -2508,7 +2729,7 @@ func (rc *runContainer16) toBitmapContainer() *bitmapContainer {
 	bc := newBitmapContainer()
 	bc.cardinality = 0
 	for i := range rc.iv {
-		bc.cardinality += rc.iv[i].runlen()
+		// iaddRange updates bc.cardinality
 		bc.iaddRange(int(rc.iv[i].start), int(rc.iv[i].last())+1)
 	}
 	return bc
@@ -2592,9 +2813,13 @@ func (rc *runContainer16) toEfficientContainerFromCardinality(card int) containe
 }
 
 func (rc *runContainer16) toArrayContainer() *arrayContainer {
-	ac := newArrayContainer()
-	for i := range rc.iv {
-		ac.iaddRange(int(rc.iv[i].start), int(rc.iv[i].last())+1)
+	ac := newArrayContainerSize(rc.getCardinality())
+	pos := 0
+	for _, iv := range rc.iv {
+		for v := int(iv.start); v <= int(iv.last()); v++ {
+			ac.content[pos] = uint16(v)
+			pos++
+		}
 	}
 	return ac
 }
@@ -2687,7 +2912,7 @@ func (rc *runContainer16) addOffset(x uint16) (container, container) {
 
 	for _, iv := range rc.iv {
 		val := int(iv.start) + int(x)
-		finalVal := int(val) + int(iv.length)
+		finalVal := val + int(iv.length)
 		if val <= 0xffff {
 			if finalVal <= 0xffff {
 				low.iv = append(low.iv, interval16{uint16(val), iv.length})
@@ -2822,15 +3047,19 @@ func (rc *runContainer16) validate() error {
 		return ErrRunIntervalsEmpty
 	}
 
-	intervalsSum := 0
+	// check this first: interval16.last() wraps around past the end of the container
+	for _, iv := range rc.iv {
+		if int(iv.start)+int(iv.length) > int(MaxUint16) {
+			return ErrRunIntervalOutOfRange
+		}
+	}
+
 	for outeridx := range rc.iv {
 		// The length being stored is the actual length - 1.
 		// So we need to add 1 to get the actual length.
 		// It is not possible to have a run with length 0.
 
 		outerInterval := rc.iv[outeridx]
-
-		intervalsSum += outerInterval.runlen()
 		for inneridx := outeridx + 1; inneridx < len(rc.iv); inneridx++ {
 
 			innerInterval := rc.iv[inneridx]
@@ -2852,27 +3081,7 @@ func (rc *runContainer16) validate() error {
 		}
 
 	}
-	/*
-			if number of distinct values in the container >= 2048 then
-		    check that the number of runs is no more than 2047
-		    (otherwise you could use a bitset container)
-			else
-		    check that the number of runs < (number of distinct values) / 2
-		    (otherwise you could use an array container)
-	*/
-
-	sizeAsRunContainer := runContainer16SerializedSizeInBytes(len(rc.iv))
-	sizeAsBitmapContainer := bitmapContainerSizeInBytes()
-	sizeAsArrayContainer := arrayContainerSizeInBytes(intervalsSum)
-	// this is always ok:
-	if sizeAsRunContainer < minOfInt(sizeAsBitmapContainer, sizeAsArrayContainer) {
-		return nil
-	}
-	if sizeAsRunContainer >= sizeAsBitmapContainer {
-		return ErrRunIntervalSize
-	}
-	if sizeAsRunContainer >= sizeAsArrayContainer {
-		return ErrRunIntervalSize
-	}
+	// A run container need not be the smallest encoding of its values: operations such as
+	// AddOffset can produce run containers that runOptimize would convert.
 	return nil
 }
