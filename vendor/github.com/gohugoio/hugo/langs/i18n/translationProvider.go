@@ -14,18 +14,21 @@
 package i18n
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/gohugoio/hugo/common/paths"
+	"github.com/gohugoio/hugo/config"
+	"github.com/gohugoio/hugo/langs"
 	"github.com/gohugoio/hugo/parser/metadecoders"
 
 	"github.com/gohugoio/hugo/common/herrors"
 	"golang.org/x/text/language"
 
 	"github.com/gohugoio/go-i18n/v2/i18n"
-	"github.com/gohugoio/hugo/helpers"
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/gohugoio/hugo/deps"
@@ -57,26 +60,47 @@ func (tp *TranslationProvider) NewResource(dst *deps.Deps) error {
 	bundle.RegisterUnmarshalFunc("yml", metadecoders.UnmarshalYaml)
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
 
+	var files []hugofs.FileMetaInfo
 	w := hugofs.NewWalkway(
 		hugofs.WalkwayConfig{
 			Fs:         dst.BaseFs.I18n.Fs,
 			IgnoreFile: dst.SourceSpec.IgnoreFile,
 			PathParser: dst.SourceSpec.Cfg.PathParser(),
-			WalkFn: func(path string, info hugofs.FileMetaInfo) error {
+			WalkFn: func(ctx context.Context, path string, info hugofs.FileMetaInfo) error {
 				if info.IsDir() {
 					return nil
 				}
-				return addTranslationFile(bundle, source.NewFileInfo(info))
+				files = append(files, info)
+				return nil
 			},
-		})
+		},
+	)
 
 	if err := w.Walk(); err != nil {
 		return err
 	}
 
+	// Register base tags (e.g. "de") before their subtag variants (e.g. "de-DE"),
+	// or the fallback chain breaks. The sort must be stable to keep the
+	// project/module precedence from the walk. See issues #7982 and #15518.
+	sort.SliceStable(files, func(i, j int) bool {
+		si := files[i].Meta().PathInfo.NameNoExt()
+		sj := files[j].Meta().PathInfo.NameNoExt()
+		return strings.Count(si, "-") < strings.Count(sj, "-")
+	})
+
+	for _, info := range files {
+		if err := addTranslationFile(bundle, source.NewFileInfo(info)); err != nil {
+			return err
+		}
+	}
+
 	tp.t = NewTranslator(bundle, dst.Conf, dst.Log)
 
-	dst.Translate = tp.t.Func(dst.Conf.Language().Lang)
+	defaultLang := defaultLanguage(dst.Conf)
+	for _, l := range dst.Conf.Languages().(langs.Languages) {
+		langs.SetTranslateFunc(l, tp.getTranslateFunc(l, defaultLang))
+	}
 
 	return nil
 }
@@ -84,13 +108,10 @@ func (tp *TranslationProvider) NewResource(dst *deps.Deps) error {
 const artificialLangTagPrefix = "art-x-"
 
 func addTranslationFile(bundle *i18n.Bundle, r *source.File) error {
-	f, err := r.FileInfo().Meta().Open()
+	b, err := r.FileInfo().Meta().ReadAll()
 	if err != nil {
-		return fmt.Errorf("failed to open translations file %q:: %w", r.LogicalName(), err)
+		return fmt.Errorf("failed to read translations file %q:: %w", r.LogicalName(), err)
 	}
-
-	b := helpers.ReaderToBytes(f)
-	f.Close()
 
 	name := r.LogicalName()
 	lang := paths.Filename(name)
@@ -124,10 +145,32 @@ func addTranslationFile(bundle *i18n.Bundle, r *source.File) error {
 	return nil
 }
 
-// CloneResource sets the language func for the new language.
+// CloneResource is a no-op, the translate funcs are shared between sites.
 func (tp *TranslationProvider) CloneResource(dst, src *deps.Deps) error {
-	dst.Translate = tp.t.Func(dst.Conf.Language().Lang)
 	return nil
+}
+
+func defaultLanguage(conf config.AllProvider) *langs.Language {
+	key := conf.DefaultContentLanguage()
+	for _, l := range conf.Languages().(langs.Languages) {
+		if l.Lang == key {
+			return l
+		}
+	}
+	return conf.Language().(*langs.Language)
+}
+
+// getTranslateFunc returns the translation function for the given language.
+// The lookup order is: current locale, current key, default locale, default key.
+func (tp *TranslationProvider) getTranslateFunc(current, defaultLang *langs.Language) langs.TranslateFunc {
+	for _, l := range []*langs.Language{current, defaultLang} {
+		for _, key := range []string{strings.ToLower(l.Locale()), l.Lang} {
+			if fn, ok := tp.t.Lookup(key); ok {
+				return fn
+			}
+		}
+	}
+	return tp.t.Func("en")
 }
 
 func errWithFileContext(inerr error, r *source.File) error {

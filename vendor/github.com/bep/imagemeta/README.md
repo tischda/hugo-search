@@ -1,5 +1,4 @@
 [![Tests on Linux, MacOS and Windows](https://github.com/bep/imagemeta/workflows/Test/badge.svg)](https://github.com/bep/imagemeta/actions?query=workflow:Test)
-[![Go Report Card](https://goreportcard.com/badge/github.com/bep/imagemeta)](https://goreportcard.com/report/github.com/bep/imagemeta)
 [![codecov](https://codecov.io/gh/bep/imagemeta/branch/main/graph/badge.svg)](https://codecov.io/gh/bep/imagemeta)
 [![GoDoc](https://godoc.org/github.com/bep/imagemeta?status.svg)](https://godoc.org/github.com/bep/imagemeta)
 
@@ -9,33 +8,43 @@ Writing is not supported, and never will.
 
 I welcome PRs with fixes, but please raise an issue first if you want to add new features.
 
+## Supported formats
+
+| Format                         | EXIF | IPTC | XMP | CONFIG |
+| ------------------------------ | :--: | :--: | :-: | :----: |
+| JPEG                           |  ✓   |  ✓   |  ✓  |   ✓    |
+| TIFF                           |  ✓   |  ✓   |  ✓  |   ✓    |
+| PNG                            |  ✓   |  ✓   |  ✓  |   ✓    |
+| WebP                           |  ✓   |      |  ✓  |   ✓    |
+| HEIF/HEIC                      |  ✓   |      |  ✓  |   ✓    |
+| AVIF                           |  ✓   |      |  ✓  |   ✓    |
+| JPEG XL                        |  ✓   |      |  ✓  |   ✓    |
+| RAW (DNG, CR2, NEF, ARW, PEF)  |  ✓   |  ✓   |  ✓  |   ✓    |
+| GIF                            |      |      |     |   ✓    |
+
+CONFIG includes the frame count for GIF, animated PNG (APNG), WebP and AVIF/HEIF image sequences. JPEG XL animations are not detected and always report 1 frame.
+
+JPEG XL files often store EXIF and XMP Brotli compressed (e.g. `cjxl` does this by default). We didn't want to force a Brotli decoder into everyone's build, so you need to provide one via the `DecompressBrotli` option to read these, e.g. using [andybalholm/brotli](https://github.com/andybalholm/brotli):
+
+```go
+imagemeta.Decode(imagemeta.Options{
+	// ...
+	DecompressBrotli: func(r io.Reader) io.Reader { return brotli.NewReader(r) },
+})
+```
+
+If not set, compressed metadata is skipped with a warning.
+
+Note that this library has no dependencies outside of the standard library and `golang.org/x/text`. The Brotli decoder is only imported by our tests, so it will not be compiled into your binary, but as with our other test dependencies, it will show up in e.g. `go mod graph`, `go list -m all` and your `go.sum`.
+
 ## Performance
 
 Extracting `EXIF` performs well, ref. the benhcmark below. Note that you can get a significant boost if you only need a subset of the fields (e.g. only the `Orientation`). The last line is with the library that [Hugo](https://github.com/gohugoio/hugo) used before it was replaced with this.
 
 ```bash
-BenchmarkDecodeCompareWithGoexif/bep/imagemeta/exif/jpeg/alltags-10                62474             19054 ns/op            4218 B/op        188 allocs/op
-BenchmarkDecodeCompareWithGoexif/bep/imagemeta/exif/jpeg/orientation-10           309145              3723 ns/op             352 B/op          8 allocs/op
-BenchmarkDecodeCompareWithGoexif/rwcarlsen/goexif/exif/jpg/alltags-10              21987             50195 ns/op          175548 B/op        812 allocs/op
-```
-
-Looking at some more extensive tests, testing different image formats and tag sources, we see that the current XMP implementation leaves a lot to be desired (you can provide your own XMP handler if you want). 
-
-```bash
-BenchmarkDecode/png/exif-10                39164             30783 ns/op            4231 B/op        189 allocs/op
-BenchmarkDecode/png/all-10                  5617            206111 ns/op           48611 B/op        310 allocs/op
-BenchmarkDecode/webp/all-10                 3069            379637 ns/op          144181 B/op       2450 allocs/op
-BenchmarkDecode/webp/xmp-10                 3291            359133 ns/op          139991 B/op       2265 allocs/op
-BenchmarkDecode/webp/exif-10               47028             25788 ns/op            4255 B/op        191 allocs/op
-BenchmarkDecode/jpg/exif-10                58701             20216 ns/op            4223 B/op        188 allocs/op
-BenchmarkDecode/jpg/iptc-10               135777              8725 ns/op            1562 B/op         80 allocs/op
-BenchmarkDecode/jpg/iptc/category-10      215674              5393 ns/op             456 B/op         15 allocs/op
-BenchmarkDecode/jpg/iptc/city-10          192067              6201 ns/op             553 B/op         17 allocs/op
-BenchmarkDecode/jpg/xmp-10                  3244            359436 ns/op          139861 B/op       2263 allocs/op
-BenchmarkDecode/jpg/all-10                  2874            389489 ns/op          145700 B/op       2523 allocs/op
-BenchmarkDecode/tiff/exif-10                2065            566786 ns/op          214089 B/op        282 allocs/op
-BenchmarkDecode/tiff/iptc-10               16761             71003 ns/op            2603 B/op        133 allocs/op
-BenchmarkDecode/tiff/all-10                 1267            933321 ns/op          356878 B/op       2668 allocs/op
+BenchmarkDecodeCompareWithGoexif/bep/imagemeta/exif/jpeg/alltags-10                68658             15825 ns/op            3034 B/op        128 allocs/op
+BenchmarkDecodeCompareWithGoexif/bep/imagemeta/exif/jpeg/orientation-10           444249              2567 ns/op             501 B/op         11 allocs/op
+BenchmarkDecodeCompareWithGoexif/rwcarlsen/goexif/exif/jpg/alltags-10              27206             44110 ns/op          141977 B/op        816 allocs/op
 ```
 
 ## When in doubt, Exiftool is right
@@ -60,14 +69,14 @@ Many of the tests depends on generated golden files. To update these, run:
  go generate ./gen
 ```
 
-Note that you need a working `exiftool` and updated binary in your `PATH` for this to work. This was tested OK with:
+Note that you need a working `exiftool` and `identify`(ImageMagick) in your `PATH` for this to work. `identify` will fail for the truncated RAW fixtures unless ImageMagick is built with libraw (Homebrew's is not); the generator then keeps the committed `.config.json` for those. This was tested OK with:
 
 ```
 exiftool -ver
 12.76
 ```
 
-Debuggin tips:
+Debugging tips:
 
 ```bash
  exiftool testdata/goexif_samples/has-lens-info.jpg -htmldump > dump.html

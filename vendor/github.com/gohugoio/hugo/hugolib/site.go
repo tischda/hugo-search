@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/url"
 	"os"
@@ -30,12 +31,15 @@ import (
 	"time"
 
 	"github.com/bep/logg"
+	"github.com/gohugoio/go-radix"
 	"github.com/gohugoio/hugo/cache/dynacache"
+	"github.com/gohugoio/hugo/common/hmaps"
+	"github.com/gohugoio/hugo/common/hstore"
+	"github.com/gohugoio/hugo/common/hsync"
 	"github.com/gohugoio/hugo/common/htime"
 	"github.com/gohugoio/hugo/common/hugio"
 	"github.com/gohugoio/hugo/common/hugo"
 	"github.com/gohugoio/hugo/common/loggers"
-	"github.com/gohugoio/hugo/common/maps"
 	"github.com/gohugoio/hugo/common/para"
 	"github.com/gohugoio/hugo/common/types"
 	"github.com/gohugoio/hugo/config"
@@ -43,13 +47,14 @@ import (
 	"github.com/gohugoio/hugo/deps"
 	"github.com/gohugoio/hugo/hugolib/doctree"
 	"github.com/gohugoio/hugo/hugolib/pagesfromdata"
+	"github.com/gohugoio/hugo/hugolib/roles"
+	"github.com/gohugoio/hugo/hugolib/sitesmatrix"
+	"github.com/gohugoio/hugo/hugolib/versions"
 	"github.com/gohugoio/hugo/internal/js/esbuild"
 	"github.com/gohugoio/hugo/internal/warpc"
 	"github.com/gohugoio/hugo/langs/i18n"
 	"github.com/gohugoio/hugo/modules"
 	"github.com/gohugoio/hugo/resources"
-
-	xmaps "maps"
 
 	"github.com/gohugoio/hugo/tpl/tplimpl"
 	"github.com/gohugoio/hugo/tpl/tplimplinit"
@@ -78,8 +83,6 @@ import (
 	"github.com/gohugoio/hugo/resources/page/siteidentities"
 	"github.com/gohugoio/hugo/resources/resource"
 
-	"github.com/gohugoio/hugo/lazy"
-
 	"github.com/fsnotify/fsnotify"
 	bp "github.com/gohugoio/hugo/bufferpool"
 	"github.com/gohugoio/hugo/helpers"
@@ -98,22 +101,56 @@ const (
 )
 
 type Site struct {
-	state     siteState
-	conf      *allconfig.Config
-	language  *langs.Language
-	languagei int
-	pageMap   *pageMap
-	store     *maps.Scratch
+	state       siteState
+	conf        *allconfig.Config
+	language    *langs.Language
+	store       *hstore.Scratch
+	siteWrapped page.Site
 
 	// The owning container.
 	h *HugoSites
 
 	*deps.Deps
+	*siteLanguageVersionRole
+
+	relatedDocsHandler *page.RelatedDocsHandler
+
+	publisher          publisher.Publisher
+	frontmatterHandler pagemeta.FrontMatterHandler
+}
+
+func (s Site) cloneForVersionAndRole(version, role int) (*Site, error) {
+	s.siteLanguageVersionRole = s.siteLanguageVersionRole.cloneForVersionAndRole(version, role)
+	d, err := s.Deps.Clone(&s, s.Conf)
+	if err != nil {
+		return nil, err
+	}
+	s.Deps = d
+	ss := &s
+	ss.siteWrapped = page.WrapSite(ss)
+	return ss, nil
+}
+
+// For debugging purposes only.
+func (s *Site) resolveDimensionNames() types.Strings3 {
+	return s.Conf.ConfiguredDimensions().ResolveNames(s.siteVector)
+}
+
+type siteLanguageVersionRole struct {
+	siteVector        sitesmatrix.Vector
+	isDefaultLanguage bool
+
+	roleInternal roles.RoleInternal
+	role         roles.Role
+
+	versionInternal versions.VersionInternal
+	version         versions.Version
+
+	pageMap *pageMap
 
 	// Page navigation.
 	*pageFinder
-	taxonomies page.TaxonomyList
-	menus      navigation.Menus
+	siteRefLinker siteRefLinker
 
 	// Shortcut to the home page. Note that this may be nil if
 	// home page, for some odd reason, is disabled.
@@ -122,19 +159,39 @@ type Site struct {
 	// The last modification date of this site.
 	lastmod time.Time
 
-	relatedDocsHandler *page.RelatedDocsHandler
-	siteRefLinker
-	publisher          publisher.Publisher
-	frontmatterHandler pagemeta.FrontMatterHandler
+	// Lazily loaded site dependencies
+	init *siteInit
 
 	// The output formats that we need to render this site in. This slice
 	// will be fixed once set.
 	// This will be the union of Site.Pages' outputFormats.
 	// This slice will be sorted.
 	renderFormats output.Formats
+}
 
-	// Lazily loaded site dependencies
-	init *siteInit
+func (s siteLanguageVersionRole) cloneForVersionAndRole(version, role int) *siteLanguageVersionRole {
+	s.siteVector[sitesmatrix.Version] = version
+	s.siteVector[sitesmatrix.Role] = role
+	s.home = nil
+	s.lastmod = time.Time{}
+	s.init = &siteInit{}
+	return &s
+}
+
+func (s siteLanguageVersionRole) Role() roles.Role {
+	return s.role
+}
+
+func (s siteLanguageVersionRole) Version() versions.Version {
+	return s.version
+}
+
+func (s siteLanguageVersionRole) SiteVector() sitesmatrix.Vector {
+	return s.siteVector
+}
+
+func (s siteLanguageVersionRole) isDefault() bool {
+	return s.isDefaultLanguage && s.roleInternal.Default && s.versionInternal.Default
 }
 
 func (s *Site) Debug() {
@@ -144,7 +201,24 @@ func (s *Site) Debug() {
 
 // NewHugoSites creates HugoSites from the given config.
 func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
+	if !cfg.TestCfg.IsZero() && !cfg.IsIntegrationTest {
+		panic("DepsCfg.TestCfg must only be set in integration tests")
+	}
+
 	conf := cfg.Configs.GetFirstLanguageConfig()
+	rolesSorted := cfg.Configs.Base.Roles.Config.Sorted
+	versionsSorted := cfg.Configs.Base.Versions.Config.Sorted
+
+	var (
+		poolSizeKatex = 2
+		poolSizeWebP  = 1
+		poolSizeAvif  = 1
+	)
+	if n := config.GetNumWorkerMultiplier(); n > 1 {
+		poolSizeKatex = min(n, 8)
+		poolSizeWebP = max(2, n/2)
+		poolSizeAvif = max(2, n/2)
+	}
 
 	var logger loggers.Logger
 	if cfg.TestLogger != nil {
@@ -189,6 +263,13 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		}
 	}
 
+	compilationCacheDir := filepath.Join(conf.Dirs().CacheDir, "_warpc")
+
+	imageWasmMemory := 384 // 384 MiB (4096 MiB Max)
+	if m := cfg.TestCfg.WarpcMemory; m > 0 {
+		imageWasmMemory = m
+	}
+
 	firstSiteDeps := &deps.Deps{
 		Fs:   cfg.Fs,
 		Log:  logger,
@@ -200,19 +281,46 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		MemCache:            memCache,
 		TranslationProvider: i18n.NewTranslationProvider(),
 		WasmDispatchers: warpc.AllDispatchers(
+			// Katex options.
 			warpc.Options{
-				CompilationCacheDir: filepath.Join(conf.Dirs().CacheDir, "_warpc"),
+				CompilationCacheDir: compilationCacheDir,
 
-				// Katex is relatively slow.
-				PoolSize: 8,
-				Infof:    logger.InfoCommand("wasm").Logf,
-				Warnf:    logger.WarnCommand("wasm").Logf,
+				PoolSize: poolSizeKatex,
+				Timeout:  conf.Timeout(),
+				Infof:    logger.InfoCommand("katex").Logf,
+				Warnf:    logger.WarnCommand("katex").Logf,
+			},
+			// WebP options.
+			warpc.Options{
+				CompilationCacheDir: compilationCacheDir,
+				PoolSize:            poolSizeWebP,
+				Timeout:             conf.Timeout(),
+				Memory:              imageWasmMemory,
+				Infof:               logger.InfoCommand("webp").Logf,
+				Warnf:               logger.WarnCommand("webp").Logf,
+			},
+			// Avif options.
+			warpc.Options{
+				CompilationCacheDir: compilationCacheDir,
+				PoolSize:            poolSizeAvif,
+				Timeout:             conf.Timeout(),
+				Memory:              imageWasmMemory,
+				Infof:               logger.InfoCommand("avif").Logf,
+				Warnf:               logger.WarnCommand("avif").Logf,
 			},
 		),
 	}
 
 	if err := firstSiteDeps.Init(); err != nil {
 		return nil, err
+	}
+
+	// Prevent leaking goroutines in tests.
+	if cfg.IsIntegrationTest && cfg.ChangesFromBuild != nil {
+		firstSiteDeps.BuildClosers.Add(types.CloserFunc(func() error {
+			close(cfg.ChangesFromBuild)
+			return nil
+		}))
 	}
 
 	batcherClient, err := esbuild.NewBatcherClient(firstSiteDeps)
@@ -228,12 +336,15 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 	var sites []*Site
 
 	ns := &contentNodeShifter{
-		numLanguages: len(confm.Languages),
+		conf: conf,
 	}
 
-	treeConfig := doctree.Config[contentNodeI]{
-		Shifter: ns,
+	treeConfig := doctree.Config[contentNode]{
+		Shifter:        ns,
+		TransformerRaw: &contentNodeTransformerRaw{},
 	}
+
+	dimensionLengths := sitesmatrix.Vector{len(confm.Languages), len(versionsSorted), len(rolesSorted)}
 
 	pageTrees := &pageTrees{
 		treePages: doctree.New(
@@ -242,16 +353,16 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		treeResources: doctree.New(
 			treeConfig,
 		),
-		treeTaxonomyEntries:           doctree.NewTreeShiftTree[*weightedContentNode](doctree.DimensionLanguage.Index(), len(confm.Languages)),
-		treePagesFromTemplateAdapters: doctree.NewTreeShiftTree[*pagesfromdata.PagesFromTemplate](doctree.DimensionLanguage.Index(), len(confm.Languages)),
+		treeTaxonomyEntries:           doctree.NewTreeShiftTree[*weightedContentNode](dimensionLengths),
+		treePagesFromTemplateAdapters: doctree.NewTreeShiftTree[*pagesfromdata.PagesFromTemplate](dimensionLengths),
 	}
 
 	pageTrees.createMutableTrees()
 
 	for i, confp := range confm.ConfigLangs() {
-		language := confp.Language()
+		language := confp.Language().(*langs.Language)
 		if language.Disabled {
-			continue
+			panic("cannot create site for disabled language: " + language.Lang)
 		}
 		k := language.Lang
 		conf := confm.LanguageConfigMap[k]
@@ -265,10 +376,15 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		s := &Site{
 			conf:               conf,
 			language:           language,
-			languagei:          i,
 			frontmatterHandler: frontmatterHandler,
-			store:              maps.NewScratch(),
+			store:              hstore.NewScratch(),
+			siteLanguageVersionRole: &siteLanguageVersionRole{
+				isDefaultLanguage: language.IsDefault(),
+				siteVector:        sitesmatrix.Vector{i, 0, 0},
+			},
 		}
+
+		s.siteWrapped = page.WrapSite(s)
 
 		if i == 0 {
 			firstSiteDeps.Site = s
@@ -281,13 +397,6 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 			s.Deps = d
 		}
 
-		s.pageMap = newPageMap(i, s, memCache, pageTrees)
-
-		s.pageFinder = newPageFinder(s.pageMap)
-		s.siteRefLinker, err = newSiteRefLinker(s)
-		if err != nil {
-			return nil, err
-		}
 		// Set up the main publishing chain.
 		pub, err := publisher.NewDestinationPublisher(
 			firstSiteDeps.ResourceSpec,
@@ -302,34 +411,54 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 		s.relatedDocsHandler = page.NewRelatedDocsHandler(s.conf.Related)
 		// Site deps end.
 
-		s.prepareInits()
 		sites = append(sites, s)
+
 	}
 
 	if len(sites) == 0 {
 		return nil, errors.New("no sites to build")
 	}
 
-	// Pull the default content language to the top, then sort the sites by language weight (if set) or lang.
-	defaultContentLanguage := confm.Base.DefaultContentLanguage
-	sort.Slice(sites, func(i, j int) bool {
-		li := sites[i].language
-		lj := sites[j].language
-		if li.Lang == defaultContentLanguage {
-			return true
+	sitesVersionsRoles := make([][][]*Site, len(sites))
+	for i := 0; i < len(sites); i++ {
+		sitesVersionsRoles[i] = make([][]*Site, len(versionsSorted))
+		for j := range versionsSorted {
+			sitesVersionsRoles[i][j] = make([]*Site, len(rolesSorted))
 		}
+	}
 
-		if lj.Lang == defaultContentLanguage {
-			return false
+	siteVersionRoles := map[types.Ints2][]roles.Role{}
+	siteRoleVersions := map[types.Ints2][]versions.Version{}
+	// i = site, j = version, k = role
+	for i, v1 := range sitesVersionsRoles {
+		for j, v2 := range v1 {
+			for k := range v2 {
+				var vrs *Site
+				if j == 0 && k == 0 {
+					vrs = sites[i]
+				} else {
+					prototype := sites[i]
+					vrs, err = prototype.cloneForVersionAndRole(j, k)
+					if err != nil {
+						return nil, err
+					}
+				}
+				vrs.roleInternal = rolesSorted[k]
+				vrs.role = roles.NewRole(rolesSorted[k])
+				vrs.versionInternal = versionsSorted[j]
+				vrs.version = versions.NewVersion(versionsSorted[j])
+				siteRoleVersions[types.Ints2{i, k}] = append(siteRoleVersions[types.Ints2{i, k}], vrs.version)
+				siteVersionRoles[types.Ints2{i, j}] = append(siteVersionRoles[types.Ints2{i, j}], vrs.role)
+				vrs.pageMap = newPageMap(vrs, memCache, pageTrees)
+				vrs.pageFinder = newPageFinder(vrs.pageMap)
+				vrs.siteRefLinker = newSiteRefLinker(vrs)
+				vrs.prepareInits()
+				v2[k] = vrs
+			}
 		}
+	}
 
-		if li.Weight != lj.Weight {
-			return li.Weight < lj.Weight
-		}
-		return li.Lang < lj.Lang
-	})
-
-	h, err = newHugoSites(cfg, firstSiteDeps, pageTrees, sites)
+	h, err = newHugoSites(cfg, firstSiteDeps, pageTrees, sitesVersionsRoles)
 	if err == nil && h == nil {
 		panic("hugo: newHugoSitesNew returned nil error and nil HugoSites")
 	}
@@ -337,32 +466,56 @@ func NewHugoSites(cfg deps.DepsCfg) (*HugoSites, error) {
 	return h, err
 }
 
-func newHugoSites(cfg deps.DepsCfg, d *deps.Deps, pageTrees *pageTrees, sites []*Site) (*HugoSites, error) {
+func newHugoSites(
+	cfg deps.DepsCfg,
+	d *deps.Deps,
+	pageTrees *pageTrees,
+	sitesVersionsRoles [][][]*Site,
+) (*HugoSites, error) {
+	first := make([]*Site, len(sitesVersionsRoles))
+	for i, v := range sitesVersionsRoles {
+		first[i] = v[0][0]
+	}
+
+	sitesVersionsRolesMap := map[sitesmatrix.Vector]*Site{}
+	for _, v1 := range sitesVersionsRoles {
+		for _, v2 := range v1 {
+			for _, s := range v2 {
+				sitesVersionsRolesMap[s.siteVector] = s
+			}
+		}
+	}
+
 	numWorkers := config.GetNumWorkerMultiplier()
-	numWorkersSite := min(numWorkers, len(sites))
+	numWorkersSite := min(numWorkers, len(sitesVersionsRolesMap))
 	workersSite := para.New(numWorkersSite)
 
+	var sitesLanguages []*Site
+	for _, v := range sitesVersionsRoles {
+		sitesLanguages = append(sitesLanguages, v[0][0])
+	}
+
 	h := &HugoSites{
-		Sites:           sites,
-		Deps:            sites[0].Deps,
-		Configs:         cfg.Configs,
-		workersSite:     workersSite,
-		numWorkersSites: numWorkers,
-		numWorkers:      numWorkers,
-		pageTrees:       pageTrees,
+		Sites:                 first,
+		sitesVersionsRoles:    sitesVersionsRoles,
+		sitesVersionsRolesMap: sitesVersionsRolesMap,
+		sitesLanguages:        sitesLanguages,
+		Deps:                  first[0].Deps,
+		Configs:               cfg.Configs,
+		workersSite:           workersSite,
+		numWorkersSites:       numWorkers,
+		numWorkers:            numWorkers,
+		pageTrees:             pageTrees,
 		cachePages: dynacache.GetOrCreatePartition[string,
 			page.Pages](d.MemCache, "/pags/all",
 			dynacache.OptionsPartition{Weight: 10, ClearWhen: dynacache.ClearOnRebuild},
 		),
-		cacheContentSource:      dynacache.GetOrCreatePartition[string, *resources.StaleValue[[]byte]](d.MemCache, "/cont/src", dynacache.OptionsPartition{Weight: 70, ClearWhen: dynacache.ClearOnChange}),
-		translationKeyPages:     maps.NewSliceCache[page.Page](),
-		currentSite:             sites[0],
+		cacheContentSource:      dynacache.GetOrCreatePartition[uint64, *resources.StaleValue[[]byte]](d.MemCache, "/cont/src", dynacache.OptionsPartition{Weight: 70, ClearWhen: dynacache.ClearOnChange}),
+		translationKeyPages:     hmaps.NewSliceCache[page.Page](),
+		currentSite:             first[0],
 		skipRebuildForFilenames: make(map[string]bool),
-		init: &hugoSitesInit{
-			data:    lazy.New(),
-			gitInfo: lazy.New(),
-		},
-		progressReporter: &progressReporter{},
+		init:                    &hugoSitesInit{},
+		progressReporter:        &progressReporter{},
 	}
 
 	// Assemble dependencies to be used in hugo.Deps.
@@ -390,46 +543,72 @@ func newHugoSites(cfg deps.DepsCfg, d *deps.Deps, pageTrees *pageTrees, sites []
 		dependencies = append(dependencies, depFromMod(m))
 	}
 
-	h.hugoInfo = hugo.NewInfo(h.Configs.GetFirstLanguageConfig(), dependencies)
+	// Create providers that avoid naming conflicts with HugoSites fields.
+	sp := hugoSitesSitesProvider{h: h}
+
+	opts := page.HugoInfoOptions{
+		Conf:                      h.Configs.GetFirstLanguageConfig(),
+		HugoInfoHugoSitesProvider: sp,
+		Deps:                      dependencies,
+	}
+
+	if bi := hugo.GetBuildInfo(); bi != nil {
+		opts.CommitHash = bi.Revision
+		opts.BuildDate = bi.RevisionTime
+		opts.GoVersion = bi.GoVersion
+	}
+
+	if opts.BuildDate == "" {
+		opts.BuildDate = hugo.GetBuildDate()
+	}
+
+	h.hugoInfo = page.NewHugoInfo(opts)
 
 	var prototype *deps.Deps
-	for i, s := range sites {
-		s.h = h
-		// The template store needs to be initialized after the h container is set on s.
-		if i == 0 {
-			templateStore, err := tplimpl.NewStore(
-				tplimpl.StoreOptions{
-					Fs:                     s.BaseFs.Layouts.Fs,
-					Log:                    s.Log,
-					DefaultContentLanguage: s.Conf.DefaultContentLanguage(),
-					Watching:               s.Conf.Watching(),
-					PathParser:             s.Conf.PathParser(),
-					Metrics:                d.Metrics,
-					OutputFormats:          s.conf.OutputFormats.Config,
-					MediaTypes:             s.conf.MediaTypes.Config,
-					DefaultOutputFormat:    s.conf.DefaultOutputFormat,
-					TaxonomySingularPlural: s.conf.Taxonomies,
-					RenderHooks:            s.conf.Markup.Goldmark.RenderHooks,
-				}, tplimpl.SiteOptions{
-					Site:          s,
-					TemplateFuncs: tplimplinit.CreateFuncMap(s.Deps),
-				})
-			if err != nil {
-				return nil, err
+
+	var i int
+	for _, v := range sitesVersionsRoles {
+		for _, r := range v {
+			for _, s := range r {
+				s.h = h
+				// The template store needs to be initialized after the h container is set on s.
+				if i == 0 {
+					templateStore, err := tplimpl.NewStore(
+						tplimpl.StoreOptions{
+							Fs:                     s.BaseFs.Layouts.Fs,
+							Log:                    s.Log,
+							Watching:               s.Conf.Watching(),
+							PathParser:             s.Conf.PathParser(),
+							Metrics:                d.Metrics,
+							OutputFormats:          s.conf.OutputFormats.Config,
+							MediaTypes:             s.conf.MediaTypes.Config,
+							DefaultOutputFormat:    s.conf.DefaultOutputFormat,
+							TaxonomySingularPlural: s.conf.Taxonomies,
+							RenderHooks:            s.conf.Markup.Goldmark.RenderHooks,
+						}, tplimpl.SiteOptions{
+							Site:          s,
+							TemplateFuncs: tplimplinit.CreateFuncMap(s.Deps),
+						})
+					if err != nil {
+						return nil, err
+					}
+					s.Deps.TemplateStore = templateStore
+				} else {
+					s.Deps.TemplateStore = prototype.TemplateStore.WithSiteOpts(
+						tplimpl.SiteOptions{
+							Site:          s,
+							TemplateFuncs: tplimplinit.CreateFuncMap(s.Deps),
+						})
+				}
+				if err := s.Deps.Compile(prototype); err != nil {
+					return nil, err
+				}
+				if i == 0 {
+					prototype = s.Deps
+				}
+
+				i++
 			}
-			s.Deps.TemplateStore = templateStore
-		} else {
-			s.Deps.TemplateStore = prototype.TemplateStore.WithSiteOpts(
-				tplimpl.SiteOptions{
-					Site:          s,
-					TemplateFuncs: tplimplinit.CreateFuncMap(s.Deps),
-				})
-		}
-		if err := s.Deps.Compile(prototype); err != nil {
-			return nil, err
-		}
-		if i == 0 {
-			prototype = s.Deps
 		}
 	}
 
@@ -438,23 +617,30 @@ func newHugoSites(cfg deps.DepsCfg, d *deps.Deps, pageTrees *pageTrees, sites []
 		donec: make(chan bool),
 	}
 
-	h.init.data.Add(func(context.Context) (any, error) {
-		err := h.loadData()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load data: %w", err)
-		}
-		return nil, nil
+	h.init.data = hsync.OnceMoreFunc(func(ctx context.Context) error {
+		return h.loadData()
 	})
 
-	h.init.gitInfo.Add(func(context.Context) (any, error) {
-		err := h.loadGitInfo()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load Git info: %w", err)
-		}
-		return nil, nil
+	h.init.gitInfo = hsync.OnceMoreFunc(func(ctx context.Context) error {
+		return h.loadGitInfo()
 	})
 
 	return h, nil
+}
+
+// GetSiteDimension returns the value of the specified site dimension (such as language, version, or role)
+// based on the provided dimension name string. If the dimension name is unknown, it panics.
+func (s *Site) Dimension(d string) page.SiteDimension {
+	switch d {
+	case sitesmatrix.DimensionName(sitesmatrix.Language):
+		return s.language
+	case sitesmatrix.DimensionName(sitesmatrix.Version):
+		return s.version
+	case sitesmatrix.DimensionName(sitesmatrix.Role):
+		return s.role
+	default:
+		panic(fmt.Sprintf("unknown dimension %q", d))
+	}
 }
 
 // Returns the server port.
@@ -471,6 +657,10 @@ func (s *Site) Copyright() string {
 	return s.conf.Copyright
 }
 
+func (s *Site) Lang() string {
+	return s.language.Lang
+}
+
 func (s *Site) Config() page.SiteConfig {
 	return page.SiteConfig{
 		Privacy:  s.conf.Privacy,
@@ -478,17 +668,24 @@ func (s *Site) Config() page.SiteConfig {
 	}
 }
 
+// Deprecated: Use .Language.Locale instead.
 func (s *Site) LanguageCode() string {
-	return s.Language().LanguageCode()
+	hugo.DeprecateWithLogger(".Site.LanguageCode", "Use .Site.Language.Locale instead.", "v0.158.0", s.Language().Logger())
+	return s.Language().Locale()
 }
 
-// Returns all Sites for all languages.
+// Returns all sites for all dimensions.
+// Deprecated: Use hugo.Sites instead.
 func (s *Site) Sites() page.Sites {
-	sites := make(page.Sites, len(s.h.Sites))
-	for i, s := range s.h.Sites {
-		sites[i] = s.Site()
-	}
-	return sites
+	s.h.printSiteSitesDeprecationInit.Do(func() {
+		hugo.Deprecate(".Site.Sites and .Page.Sites", "Use hugo.Sites instead.", "v0.156.0")
+	})
+	return slices.Collect(s.h.allSitesInterface(nil))
+}
+
+// IsDefault reports whether this site is the default across all dimensions.
+func (s *Site) IsDefault() bool {
+	return s.siteLanguageVersionRole.isDefault()
 }
 
 // Returns Site currently rendering.
@@ -503,13 +700,7 @@ func (s *Site) MainSections() []string {
 }
 
 // Returns a struct with some information about the build.
-func (s *Site) Hugo() hugo.HugoInfo {
-	if s.h == nil {
-		panic("site: hugo: h not initialized")
-	}
-	if s.h.hugoInfo.Environment == "" {
-		panic("site: hugo: hugoInfo not initialized")
-	}
+func (s *Site) Hugo() page.HugoInfo {
 	return s.h.hugoInfo
 }
 
@@ -518,41 +709,14 @@ func (s *Site) BaseURL() string {
 	return s.conf.C.BaseURL.WithPath
 }
 
-// Deprecated: Use .Site.Lastmod instead.
-func (s *Site) LastChange() time.Time {
-	s.CheckReady()
-	hugo.Deprecate(".Site.LastChange", "Use .Site.Lastmod instead.", "v0.123.0")
-	return s.lastmod
-}
-
 // Returns the last modification date of the content.
 func (s *Site) Lastmod() time.Time {
 	return s.lastmod
 }
 
 // Returns the Params configured for this site.
-func (s *Site) Params() maps.Params {
+func (s *Site) Params() hmaps.Params {
 	return s.conf.Params
-}
-
-// Deprecated: Use taxonomies instead.
-func (s *Site) Author() map[string]any {
-	if len(s.conf.Author) != 0 {
-		hugo.Deprecate(".Site.Author", "Implement taxonomy 'author' or use .Site.Params.Author instead.", "v0.124.0")
-	}
-	return s.conf.Author
-}
-
-// Deprecated: Use taxonomies instead.
-func (s *Site) Authors() page.AuthorList {
-	hugo.Deprecate(".Site.Authors", "Implement taxonomy 'authors' or use .Site.Params.Author instead.", "v0.124.0")
-	return page.AuthorList{}
-}
-
-// Deprecated: Use .Site.Params instead.
-func (s *Site) Social() map[string]string {
-	hugo.Deprecate(".Site.Social", "Implement taxonomy 'social' or use .Site.Params.Social instead.", "v0.124.0")
-	return s.conf.Social
 }
 
 func (s *Site) Param(key any) (any, error) {
@@ -560,18 +724,20 @@ func (s *Site) Param(key any) (any, error) {
 }
 
 // Returns a map of all the data inside /data.
+// Deprecated: Use hugo.Data instead.
 func (s *Site) Data() map[string]any {
-	return s.s.h.Data()
+	s.h.printSiteDataDeprecationInit.Do(func() {
+		hugo.Deprecate(".Site.Data", "Use hugo.Data instead.", "v0.156.0")
+	})
+	return s.h.Data()
 }
 
+// Deprecated: See https://discourse.gohugo.io/t/56732.
 func (s *Site) BuildDrafts() bool {
+	s.h.printSiteBuildDraftsDeprecationInit.Do(func() {
+		hugo.Deprecate(".Site.BuildDrafts", "See https://discourse.gohugo.io/t/56732.", "v0.156.0")
+	})
 	return s.conf.BuildDrafts
-}
-
-// Deprecated: Use hugo.IsMultilingual instead.
-func (s *Site) IsMultiLingual() bool {
-	hugo.Deprecate(".Site.IsMultiLingual", "Use hugo.IsMultilingual instead.", "v0.124.0")
-	return s.h.isMultilingual()
 }
 
 func (s *Site) LanguagePrefix() string {
@@ -600,11 +766,9 @@ func (s *Site) Pages() page.Pages {
 	s.CheckReady()
 	return s.pageMap.getPagesInSection(
 		pageMapQueryPagesInSection{
-			pageMapQueryPagesBelowPath: pageMapQueryPagesBelowPath{
-				Path:    "",
-				KeyPart: "global",
-				Include: pagePredicates.ShouldListGlobal,
-			},
+			Path:        "",
+			KeyPart:     "global",
+			Include:     pagePredicates.ShouldListGlobal.BoolFunc(),
 			Recursive:   true,
 			IncludeSelf: true,
 		},
@@ -617,18 +781,20 @@ func (s *Site) RegularPages() page.Pages {
 	s.CheckReady()
 	return s.pageMap.getPagesInSection(
 		pageMapQueryPagesInSection{
-			pageMapQueryPagesBelowPath: pageMapQueryPagesBelowPath{
-				Path:    "",
-				KeyPart: "global",
-				Include: pagePredicates.ShouldListGlobal.And(pagePredicates.KindPage),
-			},
+			Path:      "",
+			KeyPart:   "global",
+			Include:   pagePredicates.ShouldListGlobal.And(pagePredicates.KindPage).BoolFunc(),
 			Recursive: true,
 		},
 	)
 }
 
 // AllPages returns all pages for all sites.
+// Deprecated: See https://discourse.gohugo.io/t/56732.
 func (s *Site) AllPages() page.Pages {
+	s.h.printSiteAllPagesDeprecationInit.Do(func() {
+		hugo.Deprecate(".Site.AllPages", "See https://discourse.gohugo.io/t/56732.", "v0.156.0")
+	})
 	s.CheckReady()
 	return s.h.Pages()
 }
@@ -639,7 +805,7 @@ func (s *Site) AllRegularPages() page.Pages {
 	return s.h.RegularPages()
 }
 
-func (s *Site) Store() *maps.Scratch {
+func (s *Site) Store() *hstore.Scratch {
 	return s.store
 }
 
@@ -651,8 +817,7 @@ func (s *Site) CheckReady() {
 
 func (s *Site) Taxonomies() page.TaxonomyList {
 	s.CheckReady()
-	s.init.taxonomies.Do(context.Background())
-	return s.taxonomies
+	return s.init.taxonomies.Value(context.Background())
 }
 
 type (
@@ -685,10 +850,11 @@ func (t taxonomiesConfig) Values() taxonomiesConfigValues {
 
 // Lazily loaded site dependencies.
 type siteInit struct {
-	prevNext          *lazy.Init
-	prevNextInSection *lazy.Init
-	menus             *lazy.Init
-	taxonomies        *lazy.Init
+	prevNext          hsync.FuncResetter
+	prevNextInSection hsync.FuncResetter
+
+	menus      hsync.ValueResetter[navigation.Menus]
+	taxonomies hsync.ValueResetter[page.TaxonomyList]
 }
 
 func (init *siteInit) Reset() {
@@ -701,9 +867,7 @@ func (init *siteInit) Reset() {
 func (s *Site) prepareInits() {
 	s.init = &siteInit{}
 
-	var init lazy.Init
-
-	s.init.prevNext = init.Branch(func(context.Context) (any, error) {
+	s.init.prevNext = hsync.OnceMoreFunc(func(ctx context.Context) error {
 		regularPages := s.RegularPages()
 		if s.conf.Page.NextPrevSortOrder == "asc" {
 			regularPages = regularPages.Reverse()
@@ -730,10 +894,10 @@ func (s *Site) prepareInits() {
 				pos.prevPage = regularPages[i+1]
 			}
 		}
-		return nil, nil
+		return nil
 	})
 
-	s.init.prevNextInSection = init.Branch(func(context.Context) (any, error) {
+	s.init.prevNextInSection = hsync.OnceMoreFunc(func(ctx context.Context) error {
 		setNextPrev := func(pas page.Pages) {
 			for i, p := range pas {
 				np, ok := p.(nextPrevInSectionProvider)
@@ -761,11 +925,9 @@ func (s *Site) prepareInits() {
 
 		sections := s.pageMap.getPagesInSection(
 			pageMapQueryPagesInSection{
-				pageMapQueryPagesBelowPath: pageMapQueryPagesBelowPath{
-					Path:    "",
-					KeyPart: "sectionorhome",
-					Include: pagePredicates.KindSection.Or(pagePredicates.KindHome),
-				},
+				Path:        "",
+				KeyPart:     "sectionorhome",
+				Include:     pagePredicates.KindSection.Or(pagePredicates.KindHome).BoolFunc(),
 				IncludeSelf: true,
 				Recursive:   true,
 			},
@@ -779,35 +941,38 @@ func (s *Site) prepareInits() {
 			setNextPrev(ps)
 		}
 
-		return nil, nil
+		return nil
 	})
 
-	s.init.menus = init.Branch(func(context.Context) (any, error) {
-		err := s.assembleMenus()
-		return nil, err
-	})
-
-	s.init.taxonomies = init.Branch(func(ctx context.Context) (any, error) {
-		if err := s.pageMap.CreateSiteTaxonomies(ctx); err != nil {
-			return nil, err
+	s.init.menus = hsync.OnceMoreValue(func(ctx context.Context) navigation.Menus {
+		m, err := s.assembleMenus()
+		if err != nil {
+			panic(err)
 		}
-		return s.taxonomies, nil
+		return m
+	})
+
+	s.init.taxonomies = hsync.OnceMoreValue(func(ctx context.Context) page.TaxonomyList {
+		taxonomies, err := s.pageMap.CreateSiteTaxonomies(ctx)
+		if err != nil {
+			panic(err)
+		}
+		return taxonomies
 	})
 }
 
 func (s *Site) Menus() navigation.Menus {
 	s.CheckReady()
-	s.init.menus.Do(context.Background())
-	return s.menus
+	return s.init.menus.Value(context.Background())
 }
 
 func (s *Site) initRenderFormats() {
 	formatSet := make(map[string]bool)
 	formats := output.Formats{}
 
-	w := &doctree.NodeShiftTreeWalker[contentNodeI]{
+	w := &doctree.NodeShiftTreeWalker[contentNode]{
 		Tree: s.pageMap.treePages,
-		Handle: func(key string, n contentNodeI, match doctree.DimensionFlag) (bool, error) {
+		Handle: func(key string, n contentNode) (radix.WalkFlag, error) {
 			if p, ok := n.(*pageState); ok {
 				for _, f := range p.m.pageConfig.ConfiguredOutputFormats {
 					if !formatSet[f.Name] {
@@ -816,7 +981,7 @@ func (s *Site) initRenderFormats() {
 					}
 				}
 			}
-			return false, nil
+			return radix.WalkContinue, nil
 		},
 	}
 
@@ -848,7 +1013,11 @@ func (s *Site) Language() *langs.Language {
 	return s.language
 }
 
+// Deprecated: See https://discourse.gohugo.io/t/56732.
 func (s *Site) Languages() langs.Languages {
+	s.h.printSiteLanguagesDeprecationInit.Do(func() {
+		hugo.Deprecate(".Site.Languages", "See https://discourse.gohugo.io/t/56732.", "v0.156.0")
+	})
 	return s.h.Configs.Languages
 }
 
@@ -859,7 +1028,7 @@ type siteRefLinker struct {
 	notFoundURL string
 }
 
-func newSiteRefLinker(s *Site) (siteRefLinker, error) {
+func newSiteRefLinker(s *Site) siteRefLinker {
 	logger := s.Log.Error()
 
 	notFoundURL := s.conf.RefLinksNotFoundURL
@@ -867,7 +1036,7 @@ func newSiteRefLinker(s *Site) (siteRefLinker, error) {
 	if strings.EqualFold(errLevel, "warning") {
 		logger = s.Log.Warn()
 	}
-	return siteRefLinker{s: s, errorLogger: logger, notFoundURL: notFoundURL}, nil
+	return siteRefLinker{s: s, errorLogger: logger, notFoundURL: notFoundURL}
 }
 
 func (s siteRefLinker) logNotFound(ref, what string, p page.Page, position text.Position) {
@@ -923,7 +1092,7 @@ func (s *siteRefLinker) refLink(ref string, source any, relative bool, outputFor
 		if outputFormat != "" {
 			o := target.OutputFormats().Get(outputFormat)
 
-			if o == nil {
+			if o.IsZero() {
 				s.logNotFound(refURL.Path, fmt.Sprintf("output format %q", outputFormat), p, pos)
 				return s.notFoundURL, nil
 			}
@@ -1001,7 +1170,7 @@ func (w *WhatChanged) Changes() []identity.Identity {
 	if w == nil || w.ids == nil {
 		return nil
 	}
-	return slices.Collect(xmaps.Keys(w.ids))
+	return slices.Collect(maps.Keys(w.ids))
 }
 
 func (w *WhatChanged) Drain() []identity.Identity {
@@ -1089,20 +1258,14 @@ func (h *HugoSites) fileEventsApplyInfo(events []fsnotify.Event) []fileEventInfo
 		removed := false
 		added := false
 
-		if ev.Op&fsnotify.Remove == fsnotify.Remove {
-			removed = true
-		}
-
 		fi, statErr := h.Fs.Source.Stat(ev.Name)
 
-		// Some editors (Vim) sometimes issue only a Rename operation when writing an existing file
-		// Sometimes a rename operation means that file has been renamed other times it means
-		// it's been updated.
-		if ev.Op.Has(fsnotify.Rename) {
-			// If the file is still on disk, it's only been updated, if it's not, it's been moved
-			if statErr != nil {
-				removed = true
-			}
+		// Some editors (Vim) sometimes issue only a Rename operation when writing an existing file,
+		// and an atomic save (write temp file, then rename it into place) makes the watcher
+		// report the replaced file as removed (kqueue/macOS).
+		// So, if the file is still on disk, it's only been updated, if it's not, it's gone.
+		if ev.Op.Has(fsnotify.Remove) || ev.Op.Has(fsnotify.Rename) {
+			removed = statErr != nil
 		}
 		if ev.Op.Has(fsnotify.Create) {
 			added = true
@@ -1173,15 +1336,18 @@ func (h *HugoSites) fileEventsContentPaths(p []pathChange) []pathChange {
 	// Remove all files below dir.
 	if len(dirs) > 0 {
 		n := 0
-		for _, d := range dirs {
-			dir := d.p.Path() + "/"
-			for _, o := range others {
-				if !strings.HasPrefix(o.p.Path(), dir) {
-					others[n] = o
-					n++
+		for _, o := range others {
+			keep := true
+			for _, d := range dirs {
+				if strings.HasPrefix(o.p.Path(), d.p.Path()+"/") {
+					keep = false
+					break
 				}
 			}
-
+			if keep {
+				others[n] = o
+				n++
+			}
 		}
 		others = others[:n]
 	}
@@ -1225,7 +1391,7 @@ func (h *HugoSites) fileEventsContentPaths(p []pathChange) []pathChange {
 // SitemapAbsURL is a convenience method giving the absolute URL to the sitemap.
 func (s *Site) SitemapAbsURL() string {
 	base := ""
-	if len(s.conf.Languages) > 1 || s.Conf.DefaultContentLanguageInSubdir() {
+	if s.Conf.IsMultilingual() || s.Conf.DefaultContentLanguageInSubdir() {
 		base = s.Language().Lang
 	}
 	p := s.AbsURL(base, false)
@@ -1242,15 +1408,15 @@ func (s *Site) createNodeMenuEntryURL(in string) string {
 	}
 	// make it match the nodes
 	menuEntryURL := in
-	menuEntryURL = s.s.PathSpec.URLize(menuEntryURL)
+	menuEntryURL = s.PathSpec.URLize(menuEntryURL)
 	if !s.conf.CanonifyURLs {
-		menuEntryURL = paths.AddContextRoot(s.s.PathSpec.Cfg.BaseURL().String(), menuEntryURL)
+		menuEntryURL = paths.AddContextRoot(s.PathSpec.Cfg.BaseURL().String(), menuEntryURL)
 	}
 	return menuEntryURL
 }
 
-func (s *Site) assembleMenus() error {
-	s.menus = make(navigation.Menus)
+func (s *Site) assembleMenus() (navigation.Menus, error) {
+	menus := make(navigation.Menus)
 
 	type twoD struct {
 		MenuName, EntryName string
@@ -1260,8 +1426,12 @@ func (s *Site) assembleMenus() error {
 
 	// add menu entries from config to flat hash
 	for name, menu := range s.conf.Menus.Config {
-		for _, me := range menu {
-			if types.IsNil(me.Page) && me.PageRef != "" {
+		for _, x := range menu {
+			// Shallow copy the menu entry, so we can set the URL and page without modifying the config.
+			c := *x
+			me := &c
+
+			if me.PageRef != "" {
 				// Try to resolve the page.
 				me.Page, _ = s.getPage(nil, me.PageRef)
 			}
@@ -1295,19 +1465,17 @@ func (s *Site) assembleMenus() error {
 				return false, nil
 			}
 			me := navigation.MenuEntry{
-				MenuConfig: navigation.MenuConfig{
-					Identifier: id,
-					Name:       p.LinkTitle(),
-					Weight:     p.Weight(),
-				},
-				Page: p,
+				Identifier: id,
+				Name:       p.LinkTitle(),
+				Weight:     p.Weight(),
+				Page:       p,
 			}
 
 			navigation.SetPageValues(&me, p)
 			flat[twoD{sectionPagesMenu, me.KeyName()}] = &me
 			return false, nil
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -1323,7 +1491,7 @@ func (s *Site) assembleMenus() error {
 		}
 		return false, nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Create Children Menus First
@@ -1339,9 +1507,7 @@ func (s *Site) assembleMenus() error {
 		if !ok {
 			// if parent does not exist, create one without a URL
 			flat[twoD{p.MenuName, p.EntryName}] = &navigation.MenuEntry{
-				MenuConfig: navigation.MenuConfig{
-					Name: p.EntryName,
-				},
+				Name: p.EntryName,
 			}
 		}
 		flat[twoD{p.MenuName, p.EntryName}].Children = childmenu
@@ -1350,15 +1516,15 @@ func (s *Site) assembleMenus() error {
 	// Assembling Top Level of Tree
 	for menu, e := range flat {
 		if e.Parent == "" {
-			_, ok := s.menus[menu.MenuName]
+			_, ok := menus[menu.MenuName]
 			if !ok {
-				s.menus[menu.MenuName] = navigation.Menu{}
+				menus[menu.MenuName] = navigation.Menu{}
 			}
-			s.menus[menu.MenuName] = s.menus[menu.MenuName].Add(e)
+			menus[menu.MenuName] = menus[menu.MenuName].Add(e)
 		}
 	}
 
-	return nil
+	return menus, nil
 }
 
 // get any language code to prefix the target file path with.
@@ -1383,6 +1549,28 @@ func (s *Site) getLanguagePermalinkLang(alwaysInSubDir bool) string {
 	return s.GetLanguagePrefix()
 }
 
+func (s *Site) getPrefixRole() string {
+	role := s.roleInternal
+	if role.Default {
+		if s.conf.DefaultContentRoleInSubdir {
+			return role.Name
+		}
+		return ""
+	}
+	return role.Name
+}
+
+func (s *Site) getPrefixVersion() string {
+	version := s.versionInternal
+	if version.Default {
+		if s.conf.DefaultContentVersionInSubdir {
+			return version.Name
+		}
+		return ""
+	}
+	return version.Name
+}
+
 // Prepare site for a new full build.
 func (s *Site) resetBuildState(sourceChanged bool) {
 	s.relatedDocsHandler = s.relatedDocsHandler.Clone()
@@ -1392,13 +1580,18 @@ func (s *Site) resetBuildState(sourceChanged bool) {
 
 func (s *Site) errorCollator(results <-chan error, errs chan<- error) {
 	var errors []error
+	defer func() {
+		errs <- s.h.filterAndJoinErrors(errors)
+		close(errs)
+	}()
+	const maxErrors = 10
 	for e := range results {
 		errors = append(errors, e)
+		if len(errors) >= maxErrors {
+			s.h.Stop()
+			break
+		}
 	}
-
-	errs <- s.h.pickOneAndLogTheRest(errors)
-
-	close(errs)
 }
 
 // GetPage looks up a page of a given type for the given ref.
@@ -1410,7 +1603,7 @@ func (s *Site) errorCollator(results <-chan error, errs chan<- error) {
 // i.e. 2 arguments, so we test for that.
 func (s *Site) GetPage(ref ...string) (page.Page, error) {
 	s.CheckReady()
-	p, err := s.s.getPageForRefs(ref...)
+	p, err := s.getPageForRefs(ref...)
 
 	if p == nil {
 		// The nil struct has meaning in some situations, mostly to avoid breaking
@@ -1442,7 +1635,7 @@ const (
 	pageDependencyScopeGlobal
 )
 
-func (s *Site) renderAndWritePage(statCounter *uint64, name string, targetPath string, p *pageState, d any, templ *tplimpl.TemplInfo) error {
+func (s *Site) renderAndWritePage(statCounter *uint64, targetPath string, p *pageState, d any, templ *tplimpl.TemplInfo) error {
 	s.h.onPageRender()
 	renderBuffer := bp.GetBuffer()
 	defer bp.PutBuffer(renderBuffer)
@@ -1450,7 +1643,7 @@ func (s *Site) renderAndWritePage(statCounter *uint64, name string, targetPath s
 	of := p.outputFormat()
 	p.incrRenderState()
 
-	ctx := tpl.Context.Page.Set(context.Background(), p)
+	ctx := s.TemplateStore.PrepareTopLevelRenderCtx(context.Background(), p)
 	ctx = tpl.Context.DependencyManagerScopedProvider.Set(ctx, p)
 
 	if err := s.renderForTemplate(ctx, p.Kind(), of.Name, d, renderBuffer, templ); err != nil {
@@ -1503,7 +1696,7 @@ var infoOnMissingLayout = map[string]bool{
 type hookRendererTemplate struct {
 	templateHandler *tplimpl.TemplateStore
 	templ           *tplimpl.TemplInfo
-	resolvePosition func(ctx any) text.Position
+	resolvePosition func(renderContext any, pos int) text.Position
 }
 
 func (hr hookRendererTemplate) RenderLink(cctx context.Context, w io.Writer, ctx hooks.LinkContext) error {
@@ -1530,8 +1723,8 @@ func (hr hookRendererTemplate) RenderTable(cctx context.Context, w hugio.FlexiWr
 	return hr.templateHandler.ExecuteWithContext(cctx, hr.templ, w, ctx)
 }
 
-func (hr hookRendererTemplate) ResolvePosition(ctx any) text.Position {
-	return hr.resolvePosition(ctx)
+func (hr hookRendererTemplate) ResolvePosition(renderContext any, pos int) text.Position {
+	return hr.resolvePosition(renderContext, pos)
 }
 
 func (hr hookRendererTemplate) IsDefaultCodeBlockRenderer() bool {
@@ -1587,21 +1780,6 @@ func (s *Site) render(ctx *siteRenderContext) (err error) {
 		return err
 	}
 
-	if ctx.outIdx == 0 && s.h.buildCounter.Load() == 0 {
-		// Note that even if disableAliases is set, the aliases themselves are
-		// preserved on page. The motivation with this is to be able to generate
-		// 301 redirects in a .htaccess file and similar using a custom output format.
-		if !s.conf.DisableAliases {
-			// Aliases must be rendered before pages.
-			// Some sites, Hugo docs included, have faulty alias definitions that point
-			// to itself or another real page. These will be overwritten in the next
-			// step.
-			if err = s.renderAliases(); err != nil {
-				return
-			}
-		}
-	}
-
 	if err = s.renderPages(ctx); err != nil {
 		return
 	}
@@ -1610,9 +1788,13 @@ func (s *Site) render(ctx *siteRenderContext) (err error) {
 		return
 	}
 
-	if err = s.renderMainLanguageRedirect(); err != nil {
-		return
+	return
+}
+
+func (s *Site) String() string {
+	if s == nil {
+		return "Site (nil)"
 	}
 
-	return
+	return fmt.Sprintf("Site %v: %s", s.siteVector, s.resolveDimensionNames())
 }

@@ -224,9 +224,10 @@ func (c vc) convertDegreesToDecimal(ctx valueConverterContext, v any) any {
 }
 
 func (vc) convertNumbersToSpaceLimited(ctx valueConverterContext, v any) any {
-	nums, ok := typeAssertSlice[any](ctx, v)
+	nums, ok := v.([]any)
 	if !ok {
-		return ""
+		// Single value, keep original type.
+		return v
 	}
 
 	var sb strings.Builder
@@ -294,7 +295,7 @@ func (vc) convertStringToInt(ctx valueConverterContext, v any) any {
 
 func (c vc) convertUserComment(ctx valueConverterContext, v any) any {
 	// UserComment tag is identified based on an ID code in a fixed 8-byte area at the start of the tag data area.
-	b, ok := typeAssert[[]byte](ctx, v)
+	b, ok := typeAssertNoWarn[[]byte](v)
 	if !ok {
 		// Handle plain string user comment (which is against spec; but commonly done)
 		// Exiftool prints a warning but returns the string as-is.
@@ -346,16 +347,15 @@ func (c vc) convertToTimestampString(ctx valueConverterContext, v any) any {
 		if len(vv) != 3 {
 			return time.Time{}
 		}
-		for i, v := range vv {
-			vv[i] = c.ratNum(v)
+		h := c.ratNum(vv[0])
+		m := c.ratNum(vv[1])
+		// Seconds may be fractional (e.g. 362/10 = 36.2 or 4279/100 = 42.79).
+		secs := toFloat64(vv[2])
+		secsStr := strconv.FormatFloat(secs, 'f', -1, 64)
+		if secs < 10 {
+			secsStr = "0" + secsStr
 		}
-		s := fmt.Sprintf("%02d:%02d:%02d", vv...)
-
-		if len(s) == 10 {
-			// 13:03:4279 => 13:03:42.79
-			s = s[:8] + "." + s[8:]
-		}
-		return s
+		return fmt.Sprintf("%02d:%02d:%s", h, m, secsStr)
 	case string:
 		// 17,00000,8,00000,29,0000
 		parts := strings.Split(vv, ",")
@@ -447,6 +447,9 @@ func toFloat64(v any) float64 {
 		return vv.Float64()
 	case float64:
 		return vv
+	case string:
+		f, _ := strconv.ParseFloat(vv, 64)
+		return f
 	default:
 		return 0
 	}
@@ -498,4 +501,9 @@ func typeAssert[T any](ctx valueConverterContext, v any) (T, bool) {
 		return vv, false
 	}
 	return vv, true
+}
+
+func typeAssertNoWarn[T any](v any) (T, bool) {
+	vv, ok := v.(T)
+	return vv, ok
 }

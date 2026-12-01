@@ -407,7 +407,12 @@ func (l *Lexer) shiftAttribute() []byte {
 		}
 	}
 	for { // attribute name state
-		if c = l.r.Peek(0); c == ' ' || c == '=' || c == '>' || c == '/' && l.r.Peek(1) == '>' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0 && l.r.Err() != nil {
+		if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
+			l.r.Move(len(l.tmplBegin))
+			l.moveTemplate()
+			l.hasTmpl = true
+			continue
+		} else if c = l.r.Peek(0); c == ' ' || c == '=' || c == '>' || c == '/' && l.r.Peek(1) == '>' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0 && l.r.Err() != nil {
 			break
 		}
 		l.r.Move(1)
@@ -432,27 +437,35 @@ func (l *Lexer) shiftAttribute() []byte {
 		}
 		attrPos := l.r.Pos()
 		delim := c
-		if delim == '"' || delim == '\'' { // attribute value single- and double-quoted state
+		if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
+			l.r.Move(len(l.tmplBegin))
+			l.moveTemplate()
+			for l.at(l.tmplBegin...) {
+				l.r.Move(len(l.tmplBegin))
+				l.moveTemplate()
+			}
+			l.hasTmpl = true
+		} else if delim == '"' || delim == '\'' { // attribute value single- and double-quoted state
 			l.r.Move(1)
 			for {
 				c := l.r.Peek(0)
-				if c == delim {
-					l.r.Move(1)
-					break
-				} else if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
+				if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
 					l.r.Move(len(l.tmplBegin))
 					l.moveTemplate()
+					for l.at(l.tmplBegin...) {
+						l.r.Move(len(l.tmplBegin))
+						l.moveTemplate()
+					}
 					l.hasTmpl = true
+				} else if c == delim {
+					l.r.Move(1)
+					break
 				} else if c == 0 && l.r.Err() != nil {
 					break
 				} else {
 					l.r.Move(1)
 				}
 			}
-		} else if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
-			l.r.Move(len(l.tmplBegin))
-			l.moveTemplate()
-			l.hasTmpl = true
 		} else { // attribute value unquoted state
 			for {
 				if c := l.r.Peek(0); c == ' ' || c == '>' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0 && l.r.Err() != nil {
@@ -466,10 +479,12 @@ func (l *Lexer) shiftAttribute() []byte {
 		l.r.Rewind(nameEnd)
 		l.attrVal = nil
 	}
-	if 0 < len(l.tmplBegin) && l.at(l.tmplBegin...) {
-		l.r.Move(len(l.tmplBegin))
-		l.moveTemplate()
-		l.hasTmpl = true
+	if 0 < len(l.tmplBegin) {
+		for l.at(l.tmplBegin...) {
+			l.r.Move(len(l.tmplBegin))
+			l.moveTemplate()
+			l.hasTmpl = true
+		}
 	}
 	l.text = l.r.Lexeme()[nameStart:nameEnd]
 	if !nameHasTmpl {
@@ -507,23 +522,40 @@ func (l *Lexer) shiftEndTag() []byte {
 // shiftXML parses the content of a svg or math tag according to the XML 1.1 specifications, including the tag itself.
 // So far we have already parsed `<svg` or `<math`.
 func (l *Lexer) shiftXML(rawTag Hash) []byte {
+	nested := 0
 	inQuote := false
 	for {
 		c := l.r.Peek(0)
 		if c == '"' {
 			inQuote = !inQuote
 			l.r.Move(1)
-		} else if c == '<' && !inQuote && l.r.Peek(1) == '/' {
-			mark := l.r.Pos()
-			l.r.Move(2)
+		} else if c == '<' && !inQuote {
+			start := l.r.Pos()
+			isEnd := l.r.Peek(1) == '/'
+			if isEnd {
+				l.r.Move(2)
+				start += 2
+			} else {
+				l.r.Move(1)
+				start += 1
+			}
 			for {
 				if c = l.r.Peek(0); !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z') {
 					break
 				}
 				l.r.Move(1)
 			}
-			if h := ToHash(parse.ToLower(parse.Copy(l.r.Lexeme()[mark+2:]))); h == rawTag { // copy so that ToLower doesn't change the case of the underlying slice
-				break
+			if !isEnd && l.r.Peek(0) == '/' {
+				// ignore self-closing tag
+			} else if h := ToHash(parse.ToLower(parse.Copy(l.r.Lexeme()[start:]))); h == rawTag { // copy so that ToLower doesn't change the case of the underlying slice
+				if isEnd {
+					if nested == 0 {
+						break
+					}
+					nested--
+				} else {
+					nested++
+				}
 			}
 		} else if c == 0 {
 			if l.r.Err() == nil {
@@ -535,6 +567,7 @@ func (l *Lexer) shiftXML(rawTag Hash) []byte {
 		}
 	}
 
+	// finish reading end token
 	for {
 		c := l.r.Peek(0)
 		if c == '>' {

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"sort"
 
 	"github.com/tdewolff/minify/v2"
 	"github.com/tdewolff/parse/v2"
@@ -40,6 +39,7 @@ func Minify(m *minify.M, w io.Writer, r io.Reader, params map[string]string) err
 // Minify minifies JS data, it reads from r and writes to w.
 func (o *Minifier) Minify(_ *minify.M, w io.Writer, r io.Reader, params map[string]string) error {
 	z := parse.NewInput(r)
+	defer z.Restore()
 	ast, err := js.Parse(z, js.Options{
 		WhileToFor: true,
 		Inline:     params != nil && params["inline"] == "1",
@@ -53,6 +53,7 @@ func (o *Minifier) Minify(_ *minify.M, w io.Writer, r io.Reader, params map[stri
 		w:       w,
 		renamer: newRenamer(!o.KeepVarNames, !o.useAlphabetVarNames),
 	}
+	m.escapeHTML = params != nil && params["escape-html"] == "1"
 	m.hoistVars(&ast.BlockStmt)
 	ast.List = optimizeStmtList(ast.List, functionBlock)
 	for _, item := range ast.List {
@@ -85,6 +86,7 @@ type jsMinifier struct {
 	groupedStmt    bool       // avoid ambiguous syntax by grouping the expression statement
 	inFor          bool
 	spaceBefore    byte
+	escapeHTML     bool
 
 	renamer *renamer
 }
@@ -172,7 +174,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 			m.minifyStmt(stmt.Else)
 		}
 	case *js.BlockStmt:
-		m.renamer.renameScope(stmt.Scope)
+		m.renamer.renameScope(&stmt.Scope)
 		m.minifyBlockStmt(stmt)
 	case *js.ReturnStmt:
 		m.write(returnBytes)
@@ -210,7 +212,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 		m.minifyStmtOrBlock(stmt.Body, iterationBlock)
 	case *js.ForStmt:
 		stmt.Body.List = optimizeStmtList(stmt.Body.List, iterationBlock)
-		m.renamer.renameScope(stmt.Body.Scope)
+		m.renamer.renameScope(&stmt.Body.Scope)
 		m.write(forOpenBytes)
 		m.inFor = true
 		if decl, ok := stmt.Init.(*js.VarDecl); ok {
@@ -227,7 +229,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 		m.minifyBlockAsStmt(stmt.Body)
 	case *js.ForInStmt:
 		stmt.Body.List = optimizeStmtList(stmt.Body.List, iterationBlock)
-		m.renamer.renameScope(stmt.Body.Scope)
+		m.renamer.renameScope(&stmt.Body.Scope)
 		m.write(forOpenBytes)
 		m.inFor = true
 		if decl, ok := stmt.Init.(*js.VarDecl); ok {
@@ -244,7 +246,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 		m.minifyBlockAsStmt(stmt.Body)
 	case *js.ForOfStmt:
 		stmt.Body.List = optimizeStmtList(stmt.Body.List, iterationBlock)
-		m.renamer.renameScope(stmt.Body.Scope)
+		m.renamer.renameScope(&stmt.Body.Scope)
 		if stmt.Await {
 			m.write(forAwaitOpenBytes)
 		} else {
@@ -271,7 +273,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 		for i := range stmt.List {
 			stmt.List[i].List = optimizeStmtList(stmt.List[i].List, defaultBlock)
 		}
-		m.renamer.renameScope(stmt.Scope)
+		m.renamer.renameScope(&stmt.Scope)
 		for _, clause := range stmt.List {
 			m.writeSemicolon()
 			m.write(clause.TokenType.Bytes())
@@ -295,7 +297,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 	case *js.TryStmt:
 		m.write(tryBytes)
 		stmt.Body.List = optimizeStmtList(stmt.Body.List, defaultBlock)
-		m.renamer.renameScope(stmt.Body.Scope)
+		m.renamer.renameScope(&stmt.Body.Scope)
 		m.minifyBlockStmt(stmt.Body)
 		if stmt.Catch != nil {
 			m.write(catchBytes)
@@ -304,7 +306,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 				stmt.Catch.Scope.Declared = stmt.Catch.Scope.Declared[1:]
 				stmt.Binding = nil
 			}
-			m.renamer.renameScope(stmt.Catch.Scope)
+			m.renamer.renameScope(&stmt.Catch.Scope)
 			if stmt.Binding != nil {
 				m.write(openParenBytes)
 				m.minifyBinding(stmt.Binding)
@@ -315,7 +317,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 		if stmt.Finally != nil {
 			m.write(finallyBytes)
 			stmt.Finally.List = optimizeStmtList(stmt.Finally.List, defaultBlock)
-			m.renamer.renameScope(stmt.Finally.Scope)
+			m.renamer.renameScope(&stmt.Finally.Scope)
 			m.minifyBlockStmt(stmt.Finally)
 		}
 	case *js.FuncDecl:
@@ -357,7 +359,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 			if stmt.Default != nil || stmt.List != nil {
 				m.write(fromBytes)
 			}
-			m.write(minifyString(stmt.Module, false))
+			m.write(minifyString(stmt.Module, false, m.escapeHTML))
 			m.requireSemicolon()
 		}
 	case *js.ExportStmt:
@@ -395,7 +397,7 @@ func (m *jsMinifier) minifyStmt(i js.IStmt) {
 			}
 			if stmt.Module != nil {
 				m.write(fromBytes)
-				m.write(minifyString(stmt.Module, false))
+				m.write(minifyString(stmt.Module, false, m.escapeHTML))
 			}
 			m.requireSemicolon()
 		}
@@ -448,7 +450,7 @@ func (m *jsMinifier) minifyStmtOrBlock(i js.IStmt, blockType blockType) {
 	// minify stmt or a block
 	if blockStmt, ok := i.(*js.BlockStmt); ok {
 		blockStmt.List = optimizeStmtList(blockStmt.List, blockType)
-		m.renamer.renameScope(blockStmt.Scope)
+		m.renamer.renameScope(&blockStmt.Scope)
 		m.minifyBlockAsStmt(blockStmt)
 	} else {
 		// optimizeStmtList can in some cases expand one stmt to two shorter stmts
@@ -467,7 +469,7 @@ func (m *jsMinifier) minifyStmtOrBlock(i js.IStmt, blockType blockType) {
 func (m *jsMinifier) minifyAlias(alias js.Alias) {
 	if alias.Name != nil {
 		if alias.Name[0] == '"' || alias.Name[0] == '\'' {
-			m.write(minifyString(alias.Name, false))
+			m.write(minifyString(alias.Name, false, m.escapeHTML))
 		} else {
 			m.write(alias.Name)
 		}
@@ -478,7 +480,7 @@ func (m *jsMinifier) minifyAlias(alias js.Alias) {
 	}
 	if alias.Binding != nil {
 		if alias.Binding[0] == '"' || alias.Binding[0] == '\'' {
-			m.write(minifyString(alias.Binding, false))
+			m.write(minifyString(alias.Binding, false, m.escapeHTML))
 		} else {
 			m.write(alias.Binding)
 		}
@@ -543,25 +545,7 @@ func (m *jsMinifier) minifyVarDecl(decl *js.VarDecl, onlyDefines bool) {
 			}
 		}
 	} else {
-		if decl.TokenType == js.VarToken {
-			sort.SliceStable(decl.List, func(i, j int) bool {
-				if decl.List[i].Default == nil && decl.List[j].Default == nil {
-					// sort single-length variables names
-					// TODO: why not all names? Why need identOrder?
-					if a, ok := decl.List[i].Binding.(*js.Var); ok && len(a.Data) == 1 {
-						if b, ok := decl.List[j].Binding.(*js.Var); ok && len(b.Data) == 1 {
-							return m.renamer.identOrder[a.Data[0]] < m.renamer.identOrder[b.Data[0]]
-						}
-					}
-				} else if decl.List[i].Default == nil {
-					if _, ok := decl.List[j].Binding.(*js.Var); j != 0 || ok {
-						// move non-define declarations to the front, except for the first array/object
-						return true
-					}
-				}
-				return false
-			})
-		}
+		m.optimizeVarOrder(decl)
 
 		m.write(decl.TokenType.Bytes())
 		m.writeSpaceBeforeIdent()
@@ -611,7 +595,7 @@ func (m *jsMinifier) minifyFuncDecl(decl *js.FuncDecl, inExpr bool) {
 	//}
 
 	if inExpr {
-		m.renamer.renameScope(decl.Body.Scope)
+		m.renamer.renameScope(&decl.Body.Scope)
 	}
 	if decl.Name != nil && (!inExpr || 1 < decl.Name.Uses) {
 		if !decl.Generator {
@@ -620,7 +604,7 @@ func (m *jsMinifier) minifyFuncDecl(decl *js.FuncDecl, inExpr bool) {
 		m.write(decl.Name.Data)
 	}
 	if !inExpr {
-		m.renamer.renameScope(decl.Body.Scope)
+		m.renamer.renameScope(&decl.Body.Scope)
 	}
 
 	m.minifyParams(decl.Params, true)
@@ -663,7 +647,7 @@ func (m *jsMinifier) minifyMethodDecl(decl *js.MethodDecl) {
 		m.writeSpaceBeforeIdent()
 	}
 	m.minifyClassElementName(decl.Name)
-	m.renamer.renameScope(decl.Body.Scope)
+	m.renamer.renameScope(&decl.Body.Scope)
 	m.minifyParams(decl.Params, !decl.Set)
 	m.minifyBlockStmt(&decl.Body)
 	m.renamer.rename = parentRename
@@ -675,7 +659,7 @@ func (m *jsMinifier) minifyArrowFunc(decl *js.ArrowFunc) {
 	m.hoistVars(&decl.Body)
 	decl.Body.List = optimizeStmtList(decl.Body.List, functionBlock)
 
-	m.renamer.renameScope(decl.Body.Scope)
+	m.renamer.renameScope(&decl.Body.Scope)
 	if decl.Async {
 		m.write(asyncBytes)
 	}
@@ -753,7 +737,7 @@ func (m *jsMinifier) minifyClassDecl(decl *js.ClassDecl) {
 		m.writeSpaceBeforeIdent()
 		m.minifyExpr(decl.Extends, js.OpLHS)
 	}
-	m.renamer.renameClassScope(decl.Scope)
+	m.renamer.renameClassScope(&decl.Scope)
 	m.write(openBraceBytes)
 	m.needsSemicolon = false
 	for _, item := range decl.List {
@@ -788,7 +772,7 @@ func (m *jsMinifier) minifyPropertyName(name js.PropertyName) {
 		m.minifyExpr(name.Computed, js.OpAssign)
 		m.write(closeBracketBytes)
 	} else if name.Literal.TokenType == js.StringToken {
-		m.write(minifyString(name.Literal.Data, false))
+		m.write(minifyString(name.Literal.Data, false, m.escapeHTML))
 	} else {
 		m.write(name.Literal.Data)
 	}
@@ -921,13 +905,13 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 				m.write(notOneBytes)
 			}
 		} else if expr.TokenType == js.StringToken {
-			m.write(minifyString(expr.Data, m.o.minVersion(2015)))
+			m.write(minifyString(expr.Data, m.o.minVersion(2015), m.escapeHTML))
 		} else if expr.TokenType == js.RegExpToken {
-			// </script>/ => < /script>/
-			if 0 < len(m.prev) && m.prev[len(m.prev)-1] == '<' && bytes.HasPrefix(expr.Data, regExpScriptBytes) {
+			// </script/ => < /script/
+			if m.escapeHTML && 0 < len(m.prev) && m.prev[len(m.prev)-1] == '<' && len(regExpScriptBytes) <= len(expr.Data) && parse.EqualFold(expr.Data[:len(regExpScriptBytes)], regExpScriptBytes) {
 				m.write(spaceBytes)
 			}
-			m.write(minifyRegExp(expr.Data))
+			m.write(minifyRegExp(expr.Data, m.escapeHTML))
 		} else {
 			m.write(expr.Data)
 		}
@@ -1086,7 +1070,7 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 			} else if expr.Op == js.PosToken {
 				// +++  =>  + ++
 				m.writeSpaceBefore('+')
-			} else if expr.Op == js.NegToken || isLtNot {
+			} else if expr.Op == js.NegToken || isLtNot && m.escapeHTML {
 				// ---  =>  - --
 				// <!--  =>  <! --
 				m.writeSpaceBefore('-')
@@ -1132,7 +1116,6 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 			panic(fmt.Sprintf("bad type: %T!=(js.LiteralExpr,*js.Var)", expr.Y)) // should never happen
 		}
 
-		optionalLeft := false
 		if group, ok := expr.X.(*js.GroupExpr); ok {
 			if lit, ok := group.X.(*js.LiteralExpr); ok && (lit.TokenType == js.DecimalToken || lit.TokenType == js.IntegerToken) {
 				if lit.TokenType == js.DecimalToken {
@@ -1144,17 +1127,13 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 				m.write(dotBytes)
 				m.write(yData)
 				break
-			} else if dot, ok := group.X.(*js.DotExpr); ok {
-				optionalLeft = dot.Optional
-			} else if call, ok := group.X.(*js.CallExpr); ok {
-				optionalLeft = call.Optional
 			}
 		}
-		if js.OpMember <= prec || optionalLeft {
-			m.minifyExpr(expr.X, js.OpMember)
-		} else {
-			m.minifyExpr(expr.X, js.OpCall)
+		precInner := expr.Prec
+		if precInner == js.OpMember && prec < js.OpMember {
+			precInner = js.OpCall
 		}
+		m.minifyExpr(expr.X, precInner)
 		if expr.Optional {
 			m.write(questionBytes)
 		} else if last := m.prev[len(m.prev)-1]; '0' <= last && last <= '9' {
@@ -1177,8 +1156,8 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 		if cond, ok := expr.X.(*js.CondExpr); ok {
 			expr.X = m.optimizeCondExpr(cond, js.OpExpr)
 		}
-		precInside := exprPrec(expr.X)
-		if prec <= precInside || precInside == js.OpCoalesce && prec == js.OpBitOr {
+		precInner := exprPrec(expr.X)
+		if prec <= precInner || precInner == js.OpCoalesce && prec == js.OpBitOr {
 			m.minifyExpr(expr.X, prec)
 		} else {
 			parentInFor := m.inFor
@@ -1228,11 +1207,11 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 		m.inFor = parentInFor
 	case *js.TemplateExpr:
 		if expr.Tag != nil {
-			if prec < js.OpMember {
-				m.minifyExpr(expr.Tag, js.OpCall)
-			} else {
-				m.minifyExpr(expr.Tag, js.OpMember)
+			precInner := expr.Prec
+			if precInner == js.OpMember && prec < js.OpMember {
+				precInner = js.OpCall
 			}
+			m.minifyExpr(expr.Tag, precInner)
 			if expr.Optional {
 				m.write(optChainBytes)
 			}
@@ -1241,20 +1220,21 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 		m.inFor = false
 		for _, item := range expr.List {
 			if expr.Tag == nil {
-				m.write(replaceEscapes(item.Value, '`', 1, 2))
+				m.write(replaceEscapes(item.Value, '`', 1, 2, m.escapeHTML))
 			} else {
 				m.write(item.Value)
 			}
 			m.minifyExpr(item.Expr, js.OpExpr)
 		}
 		if expr.Tag == nil {
-			m.write(replaceEscapes(expr.Tail, '`', 1, 1))
+			m.write(replaceEscapes(expr.Tail, '`', 1, 1, m.escapeHTML))
 		} else {
 			m.write(expr.Tail)
 		}
 		m.inFor = parentInFor
 	case *js.NewExpr:
 		if expr.Args == nil && js.OpLHS < prec && prec != js.OpNew {
+			// new a() => (new a), when inside a Member, Call or OptChain expression
 			m.write(openNewBytes)
 			m.writeSpaceBeforeIdent()
 			m.minifyExpr(expr.X, js.OpNew)
@@ -1266,6 +1246,7 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 				m.minifyExpr(expr.X, js.OpMember)
 				m.minifyArguments(*expr.Args)
 			} else {
+				// new a() => new a
 				m.minifyExpr(expr.X, js.OpNew)
 			}
 		}
@@ -1391,7 +1372,11 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 				}
 			}
 		}
-		m.minifyExpr(expr.X, js.OpCall)
+		precInner := expr.Prec
+		if precInner == js.OpMember && prec < js.OpMember {
+			precInner = js.OpCall
+		}
+		m.minifyExpr(expr.X, precInner)
 		parentInFor := m.inFor
 		m.inFor = false
 		if expr.Optional {
@@ -1405,12 +1390,11 @@ func (m *jsMinifier) minifyExpr(i js.IExpr, prec js.OpPrec) {
 				m.write(notBytes)
 			}
 		}
-		if prec < js.OpMember {
-			m.minifyExpr(expr.X, js.OpCall)
-		} else {
-			m.minifyExpr(expr.X, js.OpMember)
+		precInner := expr.Prec
+		if precInner == js.OpMember && prec < js.OpMember {
+			precInner = js.OpCall
 		}
-
+		m.minifyExpr(expr.X, precInner)
 		if expr.Optional {
 			m.write(optChainBytes)
 		}
